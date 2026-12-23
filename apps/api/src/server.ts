@@ -4,6 +4,7 @@ import sensible from '@fastify/sensible';
 import { z } from 'zod';
 import { query } from './db.js';
 import { esi, fetchOrders } from './esi.js';
+import { catalogStatus, startCatalogSync } from './catalog.js';
 import type { SearchResult } from '@eve-market/shared';
 
 const app = Fastify({ logger: true });
@@ -224,11 +225,14 @@ app.get('/api/esi/status',async ()=>{
   }catch(e){return {state:'error',checkedAt:new Date().toISOString(),message:e instanceof Error?e.message:'No se puede contactar ESI'}}
 });
 
+app.get('/api/catalog/status',async()=>{const counts=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');return {...catalogStatus(),catalogSize:Number(counts.rows[0]?.count??0)};});
+app.post('/api/catalog/sync',async()=>startCatalogSync());
 app.get('/api/regions', async () => regions);
 app.get('/api/items/search', async (req) => {
   const q = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query).q;
   const local = await query<SearchResult>('SELECT type_id as "typeId", name, group_id as "groupId", market_group_id as "marketGroupId" FROM item_types WHERE name ILIKE $1 ORDER BY name LIMIT 20', [`%${q}%`]);
-  if (local.rowCount) return local.rows;
+  if(local.rowCount)return local.rows;
+  if(catalogStatus().state==='idle')startCatalogSync();
   return (await ensureCommonTypes()).filter((t: any) => t.name.toLowerCase().includes(q.toLowerCase())).slice(0, 20);
 });
 app.get('/api/market', async (req) => {
@@ -308,4 +312,4 @@ app.get('/api/history', async (req) => {
 });
 app.get('/api/sync-status', async (req) => { const { typeId, regionId } = z.object({typeId:z.coerce.number(),regionId:z.coerce.number()}).parse(req.query); const r=await query('SELECT * FROM sync_status WHERE type_id=$1 AND region_id=$2',[typeId,regionId]); return r.rows; });
 
-ensureSchema().then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });
+ensureSchema().then(async()=>{const count=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');if(Number(count.rows[0]?.count??0)<1000)startCatalogSync();}).then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });
