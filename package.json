@@ -1,0 +1,12 @@
+{
+  "name": "eve-market-intelligence",
+  "private": true,
+  "workspaces": ["apps/api", "apps/web", "packages/shared"],
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace apps/api\" \"npm run dev --workspace apps/web\"",
+    "build": "npm run build --workspace packages/shared && npm run build --workspace apps/api && npm run build --workspace apps/web",
+    "typecheck": "npm run typecheck --workspace apps/api && npm run typecheck --workspace apps/web",
+    "db:migrate": "npm run migrate --workspace apps/api"
+  },
+  "devDependencies": { "concurrently": "^9.1.2" }
+}

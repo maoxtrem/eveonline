@@ -1,0 +1,221 @@
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import sensible from '@fastify/sensible';
+import { z } from 'zod';
+import { query } from './db.js';
+import { esi, fetchOrders } from './esi.js';
+import type { SearchResult } from '@eve-market/shared';
+
+const app = Fastify({ logger: true });
+await app.register(cors, { origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000' });
+await app.register(sensible);
+const regions = [{ id: 10000002, name: 'The Forge', regionId: 10000002 }, { id: 10000043, name: 'Domain', regionId: 10000043 }];
+async function ensureSchema() {
+  await query(`CREATE TABLE IF NOT EXISTS item_types (type_id INTEGER PRIMARY KEY, name TEXT NOT NULL, group_id INTEGER, market_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  CREATE TABLE IF NOT EXISTS market_regions (region_id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL);
+  CREATE TABLE IF NOT EXISTS market_orders (order_id BIGINT PRIMARY KEY, type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), system_id INTEGER, location_id BIGINT, is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL, volume_remain BIGINT NOT NULL, issued TIMESTAMPTZ NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now());
+  CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
+  CREATE TABLE IF NOT EXISTS market_history (type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), date DATE NOT NULL, average NUMERIC NOT NULL, highest NUMERIC NOT NULL, lowest NUMERIC NOT NULL, volume BIGINT NOT NULL, order_count INTEGER NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(type_id, region_id, date));
+  CREATE INDEX IF NOT EXISTS market_history_lookup ON market_history(type_id, region_id, date DESC);
+  CREATE TABLE IF NOT EXISTS sync_status (type_id INTEGER NOT NULL, region_id INTEGER NOT NULL, endpoint TEXT NOT NULL, status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT, PRIMARY KEY(type_id, region_id, endpoint));
+  INSERT INTO market_regions(region_id,name,slug) VALUES (10000002,'The Forge','the-forge'),(10000043,'Domain','domain') ON CONFLICT DO NOTHING;`);
+}
+const cache = new Map<string, { expires: number; value: any }>();
+const cached = async <T>(key: string, fn: () => Promise<T>, ttl = 300_000) => { const hit = cache.get(key); if (hit && hit.expires > Date.now()) return hit.value as T; const value = await fn(); cache.set(key, { value, expires: Date.now() + ttl }); return value; };
+const commonTypeIds = [34,35,36,37,38,39,40,11399,1663,16274,2018,3068,3586,4051,4247,6037,6271,638,17738];
+const destinationConfig = [
+  { regionId: 10000002, name: 'Jita', systemId: 30000142, security: 'high-sec' },
+  { regionId: 10000043, name: 'Amarr', systemId: 30002187, security: 'high-sec' },
+  { regionId: 10000032, name: 'Dodixie', systemId: 30002659, security: 'high-sec' },
+  { regionId: 10000030, name: 'Rens', systemId: 30002510, security: 'high-sec' },
+  { regionId: 10000042, name: 'Hek', systemId: 30002053, security: 'high-sec' },
+];
+const jitaStationId = 60003760;
+const jitaSystemId = 30000142;
+async function ensureCommonTypes() {
+  const known = await query<SearchResult>('SELECT type_id as "typeId", name, group_id as "groupId", market_group_id as "marketGroupId" FROM item_types');
+  if (known.rowCount === commonTypeIds.length) return known.rows;
+  const types = await Promise.all(commonTypeIds.map(async id => { try { return (await esi<any>(`/universe/types/${id}/`)).data; } catch { return null; } }));
+  await Promise.all(types.filter(Boolean).map(t => query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO UPDATE SET name=excluded.name,updated_at=now()', [t.type_id,t.name,t.group_id ?? null,t.market_group_id ?? null])));
+  return (await query<SearchResult>('SELECT type_id as "typeId", name, group_id as "groupId", market_group_id as "marketGroupId" FROM item_types')).rows;
+}
+async function publicStationName(locationId: number | null) {
+  if (!locationId || locationId >= 1_000_000_000) return null;
+  try { return (await cached(`station:${locationId}`, () => esi<any>(`/universe/stations/${locationId}/`), 86_400_000)).data.name; } catch { return null; }
+}
+async function typeVolume(typeId: number) {
+  try { return Number((await cached(`type:${typeId}`, () => esi<any>(`/universe/types/${typeId}/`), 86_400_000)).data.volume ?? 0); } catch { return 0; }
+}
+async function routeJumps(destinationSystemId: number) {
+  if (destinationSystemId === jitaSystemId) return 0;
+  try { const route = await cached(`route:${jitaSystemId}:${destinationSystemId}`, () => esi<number[]>(`/route/${jitaSystemId}/${destinationSystemId}/?flag=shortest`), 86_400_000); return Math.max(0, route.data.length - 1); } catch { return null; }
+}
+async function highSecRoute(destinationSystemId: number) {
+  if (destinationSystemId === jitaSystemId) return { jumps: 0, systems: [jitaSystemId], highSec: true };
+  try {
+    const route = await cached(`secure-route:${jitaSystemId}:${destinationSystemId}`, () => esi<number[]>(`/route/${jitaSystemId}/${destinationSystemId}/?flag=secure`), 86_400_000);
+    const systems = route.data;
+    const checks = await Promise.all(systems.map(async id => { try { return Number((await cached(`system:${id}`, () => esi<any>(`/universe/systems/${id}/`), 86_400_000)).data.security_status ?? 0); } catch { return 0; } }));
+    return { jumps: Math.max(0, systems.length - 1), systems, highSec: checks.every(s => s >= .5), minimumSecurity: Math.min(...checks) };
+  } catch { return { jumps: 0, systems: [], highSec: false, minimumSecurity: 0 }; }
+}
+async function secureRouteBetween(fromSystemId:number, toSystemId:number) {
+  if(fromSystemId===toSystemId)return {jumps:0,systems:[fromSystemId],highSec:true};
+  try { const route=await cached(`secure-route:${fromSystemId}:${toSystemId}`,()=>esi<number[]>(`/route/${fromSystemId}/${toSystemId}/?flag=secure`),86_400_000); const systems=route.data; const security=await Promise.all(systems.map(async id=>{try{return Number((await cached(`system:${id}`,()=>esi<any>(`/universe/systems/${id}/`),86_400_000)).data.security_status??0)}catch{return 0}})); return {jumps:Math.max(0,systems.length-1),systems,highSec:security.every(s=>s>=.5),minimumSecurity:Math.min(...security)}; } catch { return {jumps:0,systems:[],highSec:false,minimumSecurity:0}; }
+}
+async function publicSystemName(systemId:number|null){if(!systemId)return null;try{return (await cached(`system:${systemId}`,()=>esi<any>(`/universe/systems/${systemId}/`),86_400_000)).data.name}catch{return null}}
+function tradeDepth(typeId:number,name:string,sourceOrders:any[],targetOrders:any[],sourceLocation:number,targetLocation:number,options:{capital:number;units:number;strategy:string;tax:number;broker:number;transportPerJump:number;jumps:number;volume:number}){
+  const asks=sourceOrders.filter(o=>!o.is_buy_order&&Number(o.location_id)===sourceLocation).map(o=>({...o})).sort((a,b)=>Number(a.price)-Number(b.price));
+  const targets=targetOrders.filter(o=>(options.strategy==='immediate'?o.is_buy_order:!o.is_buy_order)&&Number(o.location_id)===targetLocation).map(o=>({...o})).sort((a,b)=>options.strategy==='immediate'?Number(b.price)-Number(a.price):Number(a.price)-Number(b.price));
+  let remaining=options.units,cost=0,revenue=0,quantity=0;const buyUses:any[]=[],sellUses:any[]=[];let i=0,j=0;
+  while(i<asks.length&&j<targets.length&&remaining>0){const available=Math.min(Number(asks[i].volume_remain),Number(targets[j].volume_remain),remaining,Math.floor((options.capital-cost)/Number(asks[i].price)));if(available<=0)break;const buyPrice=Number(asks[i].price),sellPrice=Number(targets[j].price);cost+=available*buyPrice;revenue+=available*sellPrice;quantity+=available;remaining-=available;buyUses.push({orderId:asks[i].order_id,price:buyPrice,quantity:available,locationId:sourceLocation});sellUses.push({orderId:targets[j].order_id,price:sellPrice,quantity:available,locationId:targetLocation});i++;j++;}
+  if(!quantity)return null;const fees=revenue*(options.strategy==='immediate'?options.tax:options.tax+options.broker);const transport=options.jumps*options.transportPerJump;const net=revenue-cost-fees-transport;return {typeId,name,sourceLocation,targetLocation,quantity,buyPrice:cost/quantity,sellPrice:revenue/quantity,investment:cost,revenue,grossProfit:revenue-cost,fees,transportCost:transport,netProfit:net,margin:cost?net/cost*100:0,jumps:options.jumps,volumeM3:quantity*options.volume,buyOrders:buyUses,sellOrders:sellUses};
+}
+type PlannerSegment = { typeId:number; name:string; quantity:number; buyPrice:number; sellPrice:number; investment:number; revenue:number; profit:number; volume:number; targetLocation:number; buyOrders:any[]; sellOrders:any[] };
+async function plannerSegments(typeId:number, destinationRegion:number, targetLocation:number) {
+  const [sourceOrders,destinationOrders,volume] = await Promise.all([
+    cached(`orders:${10000002}:${typeId}`, async () => (await fetchOrders(10000002,typeId)).data),
+    cached(`orders:${destinationRegion}:${typeId}`, async () => (await fetchOrders(destinationRegion,typeId)).data), typeVolume(typeId),
+  ]);
+  const asks = sourceOrders.filter((o:any)=>!o.is_buy_order&&Number(o.location_id)===jitaStationId).map((o:any)=>({...o})).sort((a:any,b:any)=>Number(a.price)-Number(b.price));
+  const bids = destinationOrders.filter((o:any)=>o.is_buy_order&&Number(o.location_id)===targetLocation).map((o:any)=>({...o})).sort((a:any,b:any)=>Number(b.price)-Number(a.price));
+  const segments:PlannerSegment[]=[]; let i=0,j=0;
+  while(i<asks.length&&j<bids.length&&segments.length<100){
+    const quantity=Math.min(Number(asks[i].volume_remain),Number(bids[j].volume_remain),10000); const buyPrice=Number(asks[i].price); const sellPrice=Number(bids[j].price); const investment=quantity*buyPrice; const revenue=quantity*sellPrice;
+    segments.push({typeId,name:'',quantity,buyPrice,sellPrice,investment,revenue,profit:revenue-investment,volume:quantity*volume,targetLocation,buyOrders:[asks[i]],sellOrders:[bids[j]]});
+    if(Number(asks[i].volume_remain)<=quantity)i++; else asks[i].volume_remain=Number(asks[i].volume_remain)-quantity;
+    if(Number(bids[j].volume_remain)<=quantity)j++; else bids[j].volume_remain=Number(bids[j].volume_remain)-quantity;
+  }
+  const type=await query<any>('SELECT name FROM item_types WHERE type_id=$1',[typeId]); segments.forEach(s=>s.name=type.rows[0]?.name??`Type ${typeId}`); return segments.filter(s=>s.profit>0);
+}
+function optimizeSegments(segments:PlannerSegment[], capital:number, capacity:number) {
+  const chosen:PlannerSegment[]=[]; let remainingCapital=capital, remainingVolume=capacity;
+  const pool=[...segments].sort((a,b)=>{const sa=a.profit/(Math.max(1,a.investment/capital)+Math.max(1,a.volume/capacity));const sb=b.profit/(Math.max(1,b.investment/capital)+Math.max(1,b.volume/capacity));return sb-sa});
+  for(const s of pool){const quantity=Math.min(s.quantity,Math.floor(remainingCapital/s.buyPrice),s.volume?Math.floor(remainingVolume/(s.volume/s.quantity)):s.quantity);if(quantity<=0)continue;const ratio=quantity/s.quantity;const picked={...s,quantity,investment:s.investment*ratio,revenue:s.revenue*ratio,profit:s.profit*ratio,volume:s.volume*ratio};chosen.push(picked);remainingCapital-=picked.investment;remainingVolume-=picked.volume;}
+  return {chosen,remainingCapital,remainingVolume};
+}
+function matchDepth(source: any[], destination: any[], requestedUnits: number, capital: number) {
+  let remaining = requestedUnits, cost = 0, revenue = 0, quantity = 0;
+  for (const ask of source) {
+    const affordable = Math.floor((capital - cost) / Number(ask.price));
+    const take = Math.min(Number(ask.volume_remain), remaining, affordable);
+    if (take <= 0) break;
+    let sellRemaining = take;
+    for (const bid of destination) {
+      if (sellRemaining <= 0) break;
+      const sold = Math.min(sellRemaining, Number(bid.volume_remain));
+      revenue += sold * Number(bid.price); sellRemaining -= sold;
+    }
+    const consumed = take - sellRemaining;
+    cost += consumed * Number(ask.price); quantity += consumed; remaining -= consumed;
+    if (remaining <= 0) break;
+  }
+  return { quantity, cost, revenue };
+}
+async function buildOpportunity(typeId: number, destination: typeof destinationConfig[number], options: { capital:number; units:number; strategy:string; salesTax:number; brokerFee:number; transportPerM3:number }) {
+  const [sourceOrders, destinationOrders, jumps, volume] = await Promise.all([
+    cached(`orders:${10000002}:${typeId}`, async () => (await fetchOrders(10000002, typeId)).data),
+    cached(`orders:${destination.regionId}:${typeId}`, async () => (await fetchOrders(destination.regionId, typeId)).data),
+    routeJumps(destination.systemId), typeVolume(typeId),
+  ]);
+  if (jumps === null || (options.strategy !== 'immediate' && options.strategy !== 'order')) return null;
+  const source = sourceOrders.filter((o:any) => !o.is_buy_order && Number(o.location_id) === jitaStationId).sort((a:any,b:any)=>Number(a.price)-Number(b.price));
+  if (!source.length) return null;
+  const destinationSells = destinationOrders.filter((o:any) => !o.is_buy_order).sort((a:any,b:any)=>Number(a.price)-Number(b.price));
+  const destinationBuys = destinationOrders.filter((o:any) => o.is_buy_order).sort((a:any,b:any)=>Number(b.price)-Number(a.price));
+  const target = options.strategy === 'immediate' ? destinationBuys[0] : destinationSells[0];
+  if (!target || (destination.regionId === 10000002 && Number(target.location_id) === jitaStationId)) return null;
+  const targetLocation = Number(target.location_id);
+  const targetBook = (options.strategy === 'immediate' ? destinationBuys : destinationSells).filter((o:any) => Number(o.location_id) === targetLocation);
+  const match = options.strategy === 'immediate'
+    ? matchDepth(source, targetBook, options.units, options.capital)
+    : matchDepth(source, targetBook.map((o:any)=>({ ...o, price: Number(o.price) })), options.units, options.capital);
+  if (!match.quantity) return null;
+  const unitVolume = volume || 0;
+  const transport = match.quantity * unitVolume * options.transportPerM3 * jumps;
+  const fees = options.strategy === 'immediate' ? match.revenue * options.salesTax : match.revenue * (options.salesTax + options.brokerFee);
+  const netProfit = match.revenue - match.cost - fees - transport;
+  const station = await publicStationName(targetLocation);
+  return { typeId, name: (await query<any>('SELECT name FROM item_types WHERE type_id=$1',[typeId])).rows[0]?.name ?? `Type ${typeId}`, strategy:options.strategy, sourceStation:'Jita IV - Moon 4 - Caldari Navy Assembly Plant', sourceLocationId:jitaStationId, destinationStation:station ?? `Location ${targetLocation}`, destinationLocationId:targetLocation, destinationRegion:destination.name, buyPrice:match.cost/match.quantity, sellPrice:match.revenue/match.quantity, quantity:match.quantity, investment:match.cost, grossProfit:match.revenue-match.cost, fees, transportCost:transport, netProfit, margin:match.cost ? netProfit/match.cost*100 : 0, jumps, volumeM3:match.quantity*unitVolume, unitVolumeM3:unitVolume, security:destination.security, dataAgeSeconds:0, sourceOrderDepth:source.length, destinationOrderDepth:targetBook.length, liquidityVolume:0, note:options.strategy === 'order' ? 'Precio de salida: puede tardar en venderse; no es beneficio inmediato.' : 'Venta contra órdenes de compra existentes en la ubicación indicada.' };
+}
+
+app.get('/health', async () => ({ status: 'ok', service: 'api', time: new Date().toISOString() }));
+app.get('/api/regions', async () => regions);
+app.get('/api/items/search', async (req) => {
+  const q = z.object({ q: z.string().trim().min(2).max(80) }).parse(req.query).q;
+  const local = await query<SearchResult>('SELECT type_id as "typeId", name, group_id as "groupId", market_group_id as "marketGroupId" FROM item_types WHERE name ILIKE $1 ORDER BY name LIMIT 20', [`%${q}%`]);
+  if (local.rowCount) return local.rows;
+  return (await ensureCommonTypes()).filter((t: any) => t.name.toLowerCase().includes(q.toLowerCase())).slice(0, 20);
+});
+app.get('/api/market', async (req) => {
+  const { typeId, regionId } = z.object({ typeId: z.coerce.number().int().positive(), regionId: z.coerce.number().int().positive() }).parse(req.query);
+  const item = await query<any>('SELECT name FROM item_types WHERE type_id=$1', [typeId]);
+  if (!item.rowCount) { try { const t = (await esi<any>(`/universe/types/${typeId}/`)).data; await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[typeId,t.name,t.group_id ?? null,t.market_group_id ?? null]); } catch {} }
+  const orders = await cached(`orders:${regionId}:${typeId}`, async () => { const r = await fetchOrders(regionId,typeId); return r.data; });
+  await query('DELETE FROM market_orders WHERE type_id=$1 AND region_id=$2',[typeId,regionId]);
+  for (const o of orders) await query('INSERT INTO market_orders(order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(order_id) DO UPDATE SET price=excluded.price,volume_remain=excluded.volume_remain,fetched_at=now()', [o.order_id,typeId,regionId,o.system_id,o.location_id,o.is_buy_order,o.price,o.volume_remain,o.issued]);
+  const summary = await query<any>(`SELECT COALESCE(MAX(price) FILTER(WHERE is_buy_order),0)::float AS buy, COALESCE(MIN(price) FILTER(WHERE NOT is_buy_order),0)::float AS sell, COALESCE(SUM(volume_remain) FILTER(WHERE is_buy_order),0)::bigint AS "buyVolume", COALESCE(SUM(volume_remain) FILTER(WHERE NOT is_buy_order),0)::bigint AS "sellVolume", MAX(issued) FILTER(WHERE is_buy_order) AS "buyIssued", MIN(issued) FILTER(WHERE NOT is_buy_order) AS "sellIssued" FROM market_orders WHERE type_id=$1 AND region_id=$2`,[typeId,regionId]);
+  const bestBuy = await query<any>('SELECT location_id FROM market_orders WHERE type_id=$1 AND region_id=$2 AND is_buy_order=true ORDER BY price DESC LIMIT 1',[typeId,regionId]);
+  const bestSell = await query<any>('SELECT location_id FROM market_orders WHERE type_id=$1 AND region_id=$2 AND is_buy_order=false ORDER BY price ASC LIMIT 1',[typeId,regionId]);
+  return { typeId, name: item.rows[0]?.name ?? 'Unknown type', regionId, regionName: regions.find(r=>r.id===regionId)?.name ?? 'Unknown', ...summary.rows[0], stationNames:{ buy:await publicStationName(bestBuy.rows[0]?.location_id ?? null),sell:await publicStationName(bestSell.rows[0]?.location_id ?? null) }, updatedAt:new Date().toISOString(), stale:false, orderCount:orders.length };
+});
+app.get('/api/opportunities', async (req) => {
+  const params = z.object({
+    capital: z.coerce.number().positive().default(1_000_000_000),
+    minProfit: z.coerce.number().default(0), minMargin: z.coerce.number().default(0),
+    maxJumps: z.coerce.number().int().nonnegative().default(30), maxVolume: z.coerce.number().positive().default(1000),
+    units: z.coerce.number().int().positive().default(1_000_000), strategy: z.enum(['immediate','order']).default('immediate'),
+    security: z.enum(['all','high-sec','low-sec','null-sec']).default('all'),
+    destinations: z.string().default('amarr,dodixie,rens,hek'),
+    salesTax: z.coerce.number().min(0).max(.5).default(.036), brokerFee: z.coerce.number().min(0).max(.5).default(.03), transportPerM3: z.coerce.number().min(0).default(.1),
+  }).parse(req.query);
+  const destinationNames = new Set(params.destinations.split(',').map(s=>s.trim().toLowerCase()));
+  const destinations = destinationConfig.filter(d => d.name !== 'Jita' && destinationNames.has(d.name.toLowerCase()) && (params.security === 'all' || params.security === d.security));
+  const types = await ensureCommonTypes();
+  const opportunities = (await Promise.all(types.slice(0, 19).flatMap(t => destinations.map(d => buildOpportunity(Number(t.typeId), d, params))))).filter(Boolean) as any[];
+  return { generatedAt:new Date().toISOString(), source:{ regionId:10000002, systemId:jitaSystemId, stationId:jitaStationId, station:'Jita IV - Moon 4 - Caldari Navy Assembly Plant' }, filters:params, opportunities:opportunities.filter(o=>o.netProfit>=params.minProfit&&o.margin>=params.minMargin&&o.jumps<=params.maxJumps&&o.volumeM3<=params.maxVolume).sort((a,b)=>b.netProfit-a.netProfit), warnings:['Los precios son datos públicos de ESI y pueden cambiar antes de ejecutar una operación.','El transporte es una estimación editable; no se garantiza el tiempo de venta de órdenes creadas.'] };
+});
+app.get('/api/explorer', async (req) => {
+  const params=z.object({mode:z.enum(['jita','global']).default('jita'),capital:z.coerce.number().positive().default(100_000_000),capacity:z.coerce.number().positive().default(5000),minProfit:z.coerce.number().default(0),minMargin:z.coerce.number().default(0),strategy:z.enum(['immediate','order']).default('immediate'),includeLosses:z.coerce.boolean().default(false),destinations:z.string().default('amarr,dodixie,rens,hek'),salesTax:z.coerce.number().min(0).max(.5).default(.036),brokerFee:z.coerce.number().min(0).max(.5).default(.03),transportPerJump:z.coerce.number().min(0).default(100_000),security:z.enum(['high-sec','all']).default('high-sec')}).parse(req.query);
+  const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const regions=destinationConfig.filter(d=>requested.has(d.name.toLowerCase()));const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=(await ensureCommonTypes()).slice(0,19);const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
+  const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{const key=`${regionId}:${typeId}`;if(!orderCache.has(key))orderCache.set(key,await cached(`orders:${regionId}:${typeId}`,async()=>(await fetchOrders(regionId,typeId)).data));return orderCache.get(key)!};
+  const locations=(orders:any[],buy:boolean)=>{const grouped=new Map<number,any[]>();for(const o of orders.filter(x=>Boolean(x.is_buy_order)===buy)){const id=Number(o.location_id);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id)!.push(o)}return [...grouped.entries()]};
+  const addCandidate=async(type:any,sourceRegion:any,targetRegion:any,sourceOrders:any[],targetOrders:any,sourceLocation:number,targetLocation:number,sourceSystem:number,targetSystem:number)=>{
+    diagnostics.pairsAnalyzed++;const route=await secureRouteBetween(sourceSystem,targetSystem);if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId))});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.volumeM3>params.capacity){diagnostics.excluded.filters++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
+  };
+  if(params.mode==='jita'){
+    const source=destinationConfig.find(d=>d.name==='Jita')!;for(const type of types){const sourceOrders=await getOrders(source.regionId,Number(type.typeId));const sourceAsks=sourceOrders.filter(o=>!o.is_buy_order&&Number(o.location_id)===jitaStationId);if(!sourceAsks.length){diagnostics.excluded.noSourceOrders++;continue}for(const target of regions){if(target.name==='Jita')continue;const targetOrders=await getOrders(target.regionId,Number(type.typeId));const targetGroups=locations(targetOrders,params.strategy==='immediate');if(!targetGroups.length){diagnostics.excluded.noTargetOrders++;continue}targetGroups.sort((a,b)=>{const av=Math.max(...a[1].map(o=>Number(o.price))),bv=Math.max(...b[1].map(o=>Number(o.price)));return params.strategy==='immediate'?bv-av:av-bv});const [location,orders]=targetGroups[0];const targetSystem=Number(orders[0].system_id??target.systemId);await addCandidate(type,source,target,sourceOrders,targetOrders,jitaStationId,location,jitaSystemId,targetSystem)}}
+  } else {
+    const allOrders=new Map<string,any[]>();for(const region of allRegions)for(const type of types)allOrders.set(`${region.regionId}:${type.typeId}`,await getOrders(region.regionId,Number(type.typeId)));
+    for(const type of types)for(const source of allRegions)for(const target of allRegions){if(source.regionId===target.regionId)continue;const sourceOrders=allOrders.get(`${source.regionId}:${type.typeId}`)??[];const targetOrders=allOrders.get(`${target.regionId}:${type.typeId}`)??[];const sourceGroups=locations(sourceOrders,false),targetGroups=locations(targetOrders,params.strategy==='immediate');if(!sourceGroups.length){diagnostics.excluded.noSourceOrders++;continue}if(!targetGroups.length){diagnostics.excluded.noTargetOrders++;continue}sourceGroups.sort((a,b)=>Math.min(...a[1].map(o=>Number(o.price)))-Math.min(...b[1].map(o=>Number(o.price))));targetGroups.sort((a,b)=>Math.max(...b[1].map(o=>Number(o.price)))-Math.max(...a[1].map(o=>Number(o.price))));const [sourceLocation,sourceAt]=sourceGroups[0];const [targetLocation,targetAt]=targetGroups[0];await addCandidate(type,source,target,sourceOrders,targetOrders,sourceLocation,targetLocation,Number(sourceAt[0].system_id??source.systemId),Number(targetAt[0].system_id??target.systemId))}
+  }
+  diagnostics.returned=results.length;diagnostics.notes.push(params.mode==='jita'?'Origen restringido a Jita IV-4 y órdenes de venta en esa estación.':'Modo global: se comparan ubicaciones concretas representativas de las regiones sincronizadas.');if(!results.length){if(!diagnostics.positive)diagnostics.notes.push('No se encontró una diferencia positiva después de impuestos, transporte y profundidad disponible.');if(diagnostics.excluded.security)diagnostics.notes.push(`${diagnostics.excluded.security} pares excluidos por seguridad de ruta.`);if(diagnostics.excluded.noDepth)diagnostics.notes.push(`${diagnostics.excluded.noDepth} pares sin profundidad suficiente para ejecutar la operación.`)}return {generatedAt:new Date().toISOString(),source:{stationId:jitaStationId,station:'Jita IV - Moon 4 - Caldari Navy Assembly Plant'},filters:params,opportunities:results.sort((a,b)=>b.netProfit-a.netProfit),diagnostics,warnings:['Datos reales de ESI; una orden puede cambiar antes de ejecutar la operación.','Los sistemas y estaciones se resuelven desde endpoints públicos de ESI.']};
+});
+app.get('/api/load-planner', async (req) => {
+  const params=z.object({capital:z.coerce.number().positive().default(100_000_000),capacity:z.coerce.number().positive().default(5000),minProfit:z.coerce.number().default(0),minMargin:z.coerce.number().default(0),security:z.enum(['high-sec','all']).default('high-sec'),destinations:z.string().default('amarr,dodixie,rens,hek'),salesTax:z.coerce.number().min(0).max(.5).default(.036),brokerFee:z.coerce.number().min(0).max(.5).default(.03),transportPerJump:z.coerce.number().min(0).default(100_000),strategy:z.enum(['immediate','order']).default('immediate')}).parse(req.query);
+  if(params.strategy!=='immediate') return {generatedAt:new Date().toISOString(),plans:[],message:'El planificador v0.3 optimiza primero la venta inmediata contra órdenes de compra existentes. La modalidad de órdenes de venta permanece separada en Opportunities.'};
+  const selectedNames=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase())); const destinations=destinationConfig.filter(d=>d.name!=='Jita'&&selectedNames.has(d.name.toLowerCase())); const types=await ensureCommonTypes(); const plans:any[]=[];
+  for(const d of destinations){const route=await highSecRoute(d.systemId);if(params.security==='high-sec'&&!route.highSec){plans.push({destination:d.name,excluded:true,reason:'La ruta más corta contiene un sistema por debajo de 0.5 de seguridad.',route});continue}
+    const ordersByLocation=new Map<number,any[]>();
+    for(const t of types.slice(0,19)){const all=await cached(`orders:${d.regionId}:${Number(t.typeId)}`,async()=> (await fetchOrders(d.regionId,Number(t.typeId))).data);for(const o of all.filter((x:any)=>x.is_buy_order)){const loc=Number(o.location_id);if(!ordersByLocation.has(loc))ordersByLocation.set(loc,[]);ordersByLocation.get(loc)!.push({typeId:Number(t.typeId),name:t.name})}}
+    let best:any=null;
+    for(const location of ordersByLocation.keys()){
+      const segments=(await Promise.all(types.slice(0,19).map(t=>plannerSegments(Number(t.typeId),d.regionId,location)))).flat(); const optimized=optimizeSegments(segments,params.capital,params.capacity); if(!optimized.chosen.length)continue;
+      const station=await publicStationName(location);
+      const investment=optimized.chosen.reduce((n,s)=>n+s.investment,0);
+      const revenue=optimized.chosen.reduce((n,s)=>n+s.revenue,0);
+      const gross=revenue-investment; const fees=revenue*params.salesTax; const transport=route.jumps*params.transportPerJump; const net=gross-fees-transport;
+      const plan={destination:d.name,destinationStation:station??`Location ${location}`,destinationLocationId:location,excluded:false,route,investment,revenue,grossProfit:gross,fees,transportCost:transport,netProfit:net,roi:investment ? net/investment*100 : 0,volumeUsed:optimized.chosen.reduce((n,s)=>n+s.volume,0),capacityRemaining:optimized.remainingVolume,capitalRemaining:optimized.remainingCapital,jumps:route.jumps,security:d.security,dataFreshness:new Date().toISOString(),strategy:params.strategy,items:optimized.chosen.map(s=>({...s,netProfitBeforeFixedTransport:s.profit,margin:s.investment ? s.profit/s.investment*100 : 0,ordersUsed:{buy:s.buyOrders.map((o:any)=>({orderId:o.order_id,price:o.price,quantity:o.volume_remain,locationId:o.location_id})),sell:s.sellOrders.map((o:any)=>({orderId:o.order_id,price:o.price,quantity:o.volume_remain,locationId:o.location_id}))}})),algorithm:'Heurística de mochila entera por segmentos de órdenes, ordenada por beneficio combinado de capital y volumen; resultado aproximado.'};
+      if(!best||plan.netProfit>best.netProfit)best=plan;
+    }
+    if(best&&best.netProfit>=params.minProfit&&best.roi>=params.minMargin)plans.push(best);else if(best)plans.push({...best,excluded:true,reason:'No supera los filtros de beneficio o margen.'});
+  }
+  const valid=plans.filter(p=>!p.excluded).sort((a,b)=>b.netProfit-a.netProfit); return {generatedAt:new Date().toISOString(),source:{regionId:10000002,systemId:jitaSystemId,stationId:jitaStationId,station:'Jita IV - Moon 4 - Caldari Navy Assembly Plant'},filters:params,plans, recommended:valid[0]??null, comparison:plans.map(p=>({destination:p.destination,netProfit:p.netProfit??0,excluded:!!p.excluded,reason:p.reason??null})),warnings:['Datos reales de ESI; precios y cantidades pueden cambiar antes de ejecutar la operación.','El transporte es un coste fijo estimado por viaje y no se reparte artificialmente por unidad.','El resultado es aproximado: el optimizador trabaja con segmentos de profundidad y un límite de 100 segmentos por tipo.']};
+});
+app.get('/api/history', async (req) => {
+  const { typeId, regionId } = z.object({ typeId:z.coerce.number(), regionId:z.coerce.number() }).parse(req.query);
+  try { const r = await esi<any[]>(`/markets/${regionId}/history/?type_id=${typeId}`); const points = r.data.slice(-90); for (const p of points) await query('INSERT INTO market_history(type_id,region_id,date,average,highest,lowest,volume,order_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(type_id,region_id,date) DO UPDATE SET average=excluded.average,highest=excluded.highest,lowest=excluded.lowest,volume=excluded.volume,order_count=excluded.order_count,fetched_at=now()', [typeId,regionId,p.date,p.average,p.highest,p.lowest,p.volume,p.order_count]); return points; } catch { const r=await query('SELECT date,average,highest,lowest,volume,order_count AS "orderCount" FROM market_history WHERE type_id=$1 AND region_id=$2 ORDER BY date DESC LIMIT 90',[typeId,regionId]); return r.rows.reverse(); }
+});
+app.get('/api/sync-status', async (req) => { const { typeId, regionId } = z.object({typeId:z.coerce.number(),regionId:z.coerce.number()}).parse(req.query); const r=await query('SELECT * FROM sync_status WHERE type_id=$1 AND region_id=$2',[typeId,regionId]); return r.rows; });
+
+ensureSchema().then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });

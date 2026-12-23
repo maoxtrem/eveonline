@@ -1,0 +1,48 @@
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: eve_market
+      POSTGRES_USER: eve
+      POSTGRES_PASSWORD: eve
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eve -d eve_market"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: node:24-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev --workspace apps/api"
+    environment:
+      DATABASE_URL: postgres://eve:eve@database:5432/eve_market
+      API_PORT: 3001
+      WEB_ORIGIN: http://localhost:3000
+      ESI_BASE_URL: https://esi.evetech.net/latest
+      ESI_USER_AGENT: EVE-Market-Intelligence/0.1 (local development)
+    volumes:
+      - .:/app
+      - api_node_modules:/app/node_modules
+    ports: ["3001:3001"]
+    depends_on:
+      database: { condition: service_healthy }
+
+  web:
+    image: node:24-alpine
+    working_dir: /app
+    command: sh -c "npm install && npm run dev --workspace apps/web -- --host 0.0.0.0"
+    environment:
+      VITE_API_URL: http://localhost:3001
+    volumes:
+      - .:/app
+      - web_node_modules:/app/node_modules
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  postgres_data:
+  api_node_modules:
+  web_node_modules:

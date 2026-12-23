@@ -1,0 +1,10 @@
+import { query, pool } from './db.js';
+await query(`CREATE TABLE IF NOT EXISTS item_types (type_id INTEGER PRIMARY KEY, name TEXT NOT NULL, group_id INTEGER, market_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS market_regions (region_id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS market_orders (order_id BIGINT PRIMARY KEY, type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), system_id INTEGER, location_id BIGINT, is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL, volume_remain BIGINT NOT NULL, issued TIMESTAMPTZ NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
+CREATE TABLE IF NOT EXISTS market_history (type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), date DATE NOT NULL, average NUMERIC NOT NULL, highest NUMERIC NOT NULL, lowest NUMERIC NOT NULL, volume BIGINT NOT NULL, order_count INTEGER NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(type_id, region_id, date));
+CREATE INDEX IF NOT EXISTS market_history_lookup ON market_history(type_id, region_id, date DESC);
+CREATE TABLE IF NOT EXISTS sync_status (type_id INTEGER NOT NULL, region_id INTEGER NOT NULL, endpoint TEXT NOT NULL, status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT, PRIMARY KEY(type_id, region_id, endpoint));
+INSERT INTO market_regions(region_id,name,slug) VALUES (10000002,'The Forge','the-forge'),(10000043,'Domain','domain') ON CONFLICT DO NOTHING;`);
+await pool.end();
