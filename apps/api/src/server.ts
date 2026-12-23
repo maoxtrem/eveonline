@@ -300,14 +300,14 @@ app.get('/api/market/catalog',async(req)=>{
 });
 app.get('/api/market/orders/local',async(req)=>{
  const p=z.object({typeId:z.coerce.number().int().positive(),regionId:z.coerce.number().int().positive(),
-   limit:z.coerce.number().int().min(1).max(100).default(30)}).parse(req.query);
+   limit:z.coerce.number().int().min(1).max(500).default(500),originSystemId:z.coerce.number().int().positive().default(jitaSystemId),highSecOnly:z.coerce.boolean().default(false)}).parse(req.query);
  const [buys,sells,sync]=await Promise.all([
   query<any>(`SELECT order_id AS "orderId",location_id AS "locationId",system_id AS "systemId",
-    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued
+    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued,duration,range
     FROM market_orders WHERE region_id=$1 AND type_id=$2 AND is_buy_order=true
     ORDER BY price DESC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
   query<any>(`SELECT order_id AS "orderId",location_id AS "locationId",system_id AS "systemId",
-    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued
+    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued,duration,range
     FROM market_orders WHERE region_id=$1 AND type_id=$2 AND is_buy_order=false
     ORDER BY price ASC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
   query<any>('SELECT status,last_success_at AS "lastSuccessAt",orders_count AS "ordersCount" FROM market_region_sync WHERE region_id=$1',[p.regionId])
@@ -331,8 +331,10 @@ app.get('/api/market/orders/local',async(req)=>{
      }
    }catch(e){app.log.warn({err:e},'Station name resolution failed')}
  }
- const annotate=(rows:any[])=>rows.map(o=>({...o,locationName:namesMap.get(Number(o.locationId))??`Location ${o.locationId}`}));
- return {buys:annotate(buys.rows),sells:annotate(sells.rows),sync:sync.rows[0]??null};
+ const allRows=[...buys.rows,...sells.rows];const systemIds=[...new Set(allRows.map(o=>Number(o.systemId)).filter(Boolean))];const systems=new Map<number,any>();await Promise.all(systemIds.map(async id=>{try{systems.set(id,(await cached(`system:${id}`,()=>esi<any>(`/universe/systems/${id}/`),86_400_000)).data)}catch{}}));
+ const regionName=(await cached(`region:${p.regionId}`,()=>esi<any>(`/universe/regions/${p.regionId}/`),86_400_000).catch(()=>({data:{name:`Region ${p.regionId}`}}))).data.name;
+ const annotate=async(rows:any[])=>Promise.all(rows.map(async o=>{const system=systems.get(Number(o.systemId));const security=Number(system?.security_status??0);const route=system?await secureRouteBetween(p.originSystemId,Number(o.systemId)):null;const locationId=Number(o.locationId);const issued=new Date(o.issued);const expires=new Date(issued.getTime()+Number(o.duration??0)*86_400_000);return {...o,locationName:namesMap.get(locationId)??(locationId>=1_000_000_000?`Player structure ${locationId}`:`Location ${locationId}`),systemName:system?.name??`System ${o.systemId}`,regionName,security,securityClass:security>=.5?'high-sec':security>0?'low-sec':'null-sec',range:o.range??null,expiresAt:expires.toISOString(),jumps:route?.jumps??null,routeHighSec:route?.highSec??false}}));
+ const [annotatedBuys,annotatedSells]=await Promise.all([annotate(buys.rows),annotate(sells.rows)]);return {buys:p.highSecOnly?annotatedBuys.filter(o=>o.security>=.5):annotatedBuys,sells:p.highSecOnly?annotatedSells.filter(o=>o.security>=.5):annotatedSells,sync:sync.rows[0]??null,generatedAt:new Date().toISOString()};
 });
 
 app.get('/api/catalog/status',async()=>{const counts=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');return {...catalogStatus(),catalogSize:Number(counts.rows[0]?.count??0)};});
@@ -344,6 +346,19 @@ app.get('/api/items/search', async (req) => {
   if(local.rowCount)return local.rows;
   if(catalogStatus().state==='idle')startCatalogSync();
   return (await ensureCommonTypes()).filter((t: any) => t.name.toLowerCase().includes(q.toLowerCase())).slice(0, 20);
+});
+app.get('/api/items/:typeId', async (req) => {
+  const typeId=z.coerce.number().int().positive().parse((req.params as any).typeId);
+  const type=(await cached(`type:${typeId}`,()=>esi<any>(`/universe/types/${typeId}/`),86_400_000)).data;
+  let marketGroup:any=null;const chain:any[]=[];let groupId=type.market_group_id;
+  while(groupId){try{marketGroup=(await cached(`market-group:${groupId}`,()=>esi<any>(`/markets/groups/${groupId}/`),86_400_000)).data;chain.unshift({id:groupId,name:marketGroup.name});groupId=marketGroup.parent_group_id}catch{break}}
+  return {typeId:type.type_id,name:type.name,description:type.description,volumeM3:Number(type.volume??0),groupId:type.group_id,marketGroupId:type.market_group_id,marketGroup:marketGroup?.name??null,breadcrumb:chain,iconUrl:`https://images.evetech.net/types/${type.type_id}/icon?size=64`};
+});
+app.get('/api/market/book', async (req) => {
+  const params=z.object({typeId:z.coerce.number().int().positive(),regionId:z.coerce.number().int().positive().default(10000002),originSystemId:z.coerce.number().int().positive().default(jitaSystemId),highSecOnly:z.coerce.boolean().default(false)}).parse(req.query);
+  const raw=await cached(`orders:${params.regionId}:${params.typeId}`,async()=>(await fetchOrders(params.regionId,params.typeId)).data);const systemIds=[...new Set(raw.map((o:any)=>Number(o.system_id)).filter(Boolean))];const systemMap=new Map<number,any>();await Promise.all(systemIds.map(async id=>{try{const s=(await cached(`system:${id}`,()=>esi<any>(`/universe/systems/${id}/`),86_400_000)).data;systemMap.set(id,s)}catch{}}));
+  const regionName=(await cached(`region:${params.regionId}`,()=>esi<any>(`/universe/regions/${params.regionId}/`),86_400_000).catch(()=>({data:{name:destinationConfig.find(d=>d.regionId===params.regionId)?.name??`Region ${params.regionId}`}}))).data.name;
+  const rows=await Promise.all(raw.map(async(o:any)=>{const system=systemMap.get(Number(o.system_id));const security=Number(system?.security_status??0);const route=system?await secureRouteBetween(params.originSystemId,Number(o.system_id)):null;const locationId=Number(o.location_id);const station=await publicStationName(locationId);const issued=new Date(o.issued);const expires=new Date(issued.getTime()+Number(o.duration??0)*86_400_000);return {orderId:o.order_id,typeId:params.typeId,isBuyOrder:Boolean(o.is_buy_order),price:Number(o.price),quantity:Number(o.volume_remain),locationId,locationName:station??`Player structure ${locationId}`,systemId:Number(o.system_id),systemName:system?.name??`System ${o.system_id}`,regionId:params.regionId,regionName,security,securityClass:security>=.5?'high-sec':security>0?'low-sec':'null-sec',range:o.range??null,issued:o.issued,expiresAt:expires.toISOString(),jumps:route?.jumps??null,routeHighSec:route?.highSec??false}}));return {typeId:params.typeId,regionId:params.regionId,fetchedAt:new Date().toISOString(),orders:params.highSecOnly?rows.filter(r=>r.security>=.5):rows};
 });
 app.get('/api/market', async (req) => {
   const { typeId, regionId } = z.object({ typeId: z.coerce.number().int().positive(), regionId: z.coerce.number().int().positive() }).parse(req.query);
