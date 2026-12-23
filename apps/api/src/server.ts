@@ -276,17 +276,40 @@ app.get('/api/market/catalog',async(req)=>{
 app.get('/api/market/orders/local',async(req)=>{
  const p=z.object({typeId:z.coerce.number().int().positive(),regionId:z.coerce.number().int().positive(),
    limit:z.coerce.number().int().min(1).max(100).default(30)}).parse(req.query);
- const [orders,sync]=await Promise.all([
+ const [buys,sells,sync]=await Promise.all([
   query<any>(`SELECT order_id AS "orderId",location_id AS "locationId",system_id AS "systemId",
-    is_buy_order AS "isBuyOrder",price::float8 AS price,
-    volume_remain::float8 AS "volumeRemain",issued
-    FROM market_orders WHERE region_id=$1 AND type_id=$2
-    ORDER BY is_buy_order DESC,CASE WHEN is_buy_order THEN -price ELSE price END
-    LIMIT $3`,[p.regionId,p.typeId,p.limit]),
+    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued
+    FROM market_orders WHERE region_id=$1 AND type_id=$2 AND is_buy_order=true
+    ORDER BY price DESC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
+  query<any>(`SELECT order_id AS "orderId",location_id AS "locationId",system_id AS "systemId",
+    is_buy_order AS "isBuyOrder",price::float8 AS price,volume_remain::float8 AS "volumeRemain",issued
+    FROM market_orders WHERE region_id=$1 AND type_id=$2 AND is_buy_order=false
+    ORDER BY price ASC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
   query<any>('SELECT status,last_success_at AS "lastSuccessAt",orders_count AS "ordersCount" FROM market_region_sync WHERE region_id=$1',[p.regionId])
  ]);
- return {orders:orders.rows,sync:sync.rows[0]??null};
+ const ids=[...new Set([...buys.rows,...sells.rows].map(o=>Number(o.locationId)).filter(id=>id>0&&id<1_000_000_000))];
+ const names=await query<{locationId:number;name:string}>('SELECT location_id AS "locationId",name FROM market_location_names WHERE location_id=ANY($1::bigint[])',[ids]);
+ const namesMap=new Map(names.rows.map(n=>[Number(n.locationId),n.name]));
+ const missing=ids.filter(id=>!namesMap.has(id));
+ if(missing.length){
+   try{
+     const response=await fetch(`${process.env.ESI_BASE_URL??'https://esi.evetech.net/latest'}/universe/names/`,{
+       method:'POST',headers:{'Content-Type':'application/json','User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/1.0','X-Compatibility-Date':process.env.ESI_COMPATIBILITY_DATE??'2025-12-16'},
+       body:JSON.stringify(missing)
+     });
+     if(response.ok){
+       const resolved=await response.json() as Array<{id:number;name:string}>;
+       for(const v of resolved){
+         namesMap.set(v.id,v.name);
+         await query('INSERT INTO market_location_names(location_id,name) VALUES($1,$2) ON CONFLICT(location_id) DO UPDATE SET name=excluded.name,updated_at=now()',[v.id,v.name]);
+       }
+     }
+   }catch(e){app.log.warn({err:e},'Station name resolution failed')}
+ }
+ const annotate=(rows:any[])=>rows.map(o=>({...o,locationName:namesMap.get(Number(o.locationId))??`Location ${o.locationId}`}));
+ return {buys:annotate(buys.rows),sells:annotate(sells.rows),sync:sync.rows[0]??null};
 });
+
 app.get('/api/catalog/status',async()=>{const counts=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');return {...catalogStatus(),catalogSize:Number(counts.rows[0]?.count??0)};});
 app.post('/api/catalog/sync',async()=>startCatalogSync());
 app.get('/api/regions', async () => regions);
