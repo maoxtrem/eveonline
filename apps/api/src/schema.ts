@@ -53,6 +53,11 @@ export async function ensureSchema(){
       status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT,
       PRIMARY KEY(type_id, region_id, endpoint)
     );
+    CREATE TABLE IF NOT EXISTS market_location_names (
+      location_id BIGINT PRIMARY KEY,
+      name TEXT NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
     CREATE TABLE IF NOT EXISTS market_order_summary (
       region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
       type_id INTEGER NOT NULL REFERENCES item_types(type_id),
