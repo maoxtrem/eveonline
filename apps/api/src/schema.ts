@@ -53,6 +53,19 @@ export async function ensureSchema(){
       status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT,
       PRIMARY KEY(type_id, region_id, endpoint)
     );
+    CREATE TABLE IF NOT EXISTS market_order_summary (
+      region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      type_id INTEGER NOT NULL REFERENCES item_types(type_id),
+      location_id BIGINT NOT NULL, system_id INTEGER,
+      best_ask NUMERIC, best_bid NUMERIC, ask_volume BIGINT NOT NULL DEFAULT 0,
+      bid_volume BIGINT NOT NULL DEFAULT 0,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(region_id,type_id,location_id)
+    );
+    CREATE INDEX IF NOT EXISTS market_order_summary_source
+      ON market_order_summary(region_id,location_id,type_id) WHERE best_ask IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS market_order_summary_target
+      ON market_order_summary(type_id,region_id,best_bid) WHERE best_bid IS NOT NULL;
     CREATE TABLE IF NOT EXISTS market_region_sync (
       region_id INTEGER PRIMARY KEY REFERENCES market_regions(region_id),
       status TEXT NOT NULL DEFAULT 'pending',
