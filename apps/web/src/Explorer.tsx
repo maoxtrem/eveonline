@@ -27,7 +27,7 @@ export default function Explorer(){
    let timer:ReturnType<typeof setInterval>|undefined;
    const poll=async()=>{try{const response=await fetch(`${API}/api/explorer/status?scanId=${encodeURIComponent(scanId)}`);if(response.ok)setScan(await response.json())}catch{}};
    try{
-     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,strategy,destinations:destination==='all'?'amarr,dodixie,rens,hek':destination,includeLosses:'true',transportPerJump,scanId,...(selectedType?{itemId:String(selectedType.typeId)}:{})});
+     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,strategy,destinations:destination==='all'?'jita,amarr,dodixie,rens,hek':destination,includeLosses:'true',transportPerJump,scanId,...(selectedType?{itemId:String(selectedType.typeId)}:{})});
      timer=setInterval(()=>{void poll()},1200);
      const r=await fetch(`${API}/api/explorer?${p}`);
      if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string'){if(body.message.includes('Invalid enum value')&&body.message.includes('hub'))message='El backend está ejecutando una versión antigua que no admite el origen hub. Actualiza main y recrea el contenedor API con docker compose up -d --force-recreate api';else message+=`: ${body.message}`}}catch{}throw Error(message)}
@@ -54,7 +54,7 @@ export default function Explorer(){
 </div>
 <div className="explorer-filters">
   <label>COMPRAR EN<select value={origin} onChange={e=>setOrigin(e.target.value)} disabled={mode==='global'}><option value="jita">Jita IV-4</option><option value="amarr">Amarr VIII</option><option value="dodixie">Dodixie IX-20</option><option value="rens">Rens VI-8</option><option value="hek">Hek VIII-12</option></select></label>
-  <label>DESTINO<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="all">Todos los mercados consultados</option><option value="dodixie">Dodixie</option><option value="amarr">Amarr</option><option value="rens">Rens</option><option value="hek">Hek</option><option value="lonetrek">Lonetrek</option><option value="the citadel">The Citadel</option><option value="essence">Essence</option><option value="verge vendor">Verge Vendor</option><option value="everyshore">Everyshore</option><option value="tash-murkon">Tash-Murkon</option></select></label>
+  <label>DESTINO<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="all">Todos los mercados consultados</option><option value="jita">Jita — The Forge</option><option value="dodixie">Dodixie</option><option value="amarr">Amarr</option><option value="rens">Rens</option><option value="hek">Hek</option><option value="lonetrek">Lonetrek</option><option value="the citadel">The Citadel</option><option value="essence">Essence</option><option value="verge vendor">Verge Vendor</option><option value="everyshore">Everyshore</option><option value="tash-murkon">Tash-Murkon</option></select></label>
   <label>CAPITAL ISK<input value={capital} onChange={e=>setCapital(e.target.value)}/></label>
   <label>BODEGA m³<input value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
   <label>ORDENAR<select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia</option><option value="margin">Mayor margen</option><option value="jumps">Menos saltos</option></select></label>
