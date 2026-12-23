@@ -30,12 +30,15 @@ Abre `http://localhost:3000`. La API queda en `http://localhost:3001` y el healt
 - `GET /api/sync-status?typeId=34&regionId=10000002`
 - `GET /api/opportunities?destinations=amarr,dodixie,rens,hek&strategy=immediate`
 - `GET /api/load-planner?capital=100000000&capacity=5000`
+- `GET /api/explorer?mode=jita&strategy=immediate&destinations=dodixie`
 
 Regiones iniciales: The Forge (`10000002`) y Domain (`10000043`). Las órdenes se obtienen bajo demanda, se procesan con paginación `x-pages` y se mantienen en cache durante cinco minutos para no golpear ESI en cada render.
 
 La pestaña **Opportunities** parte de Jita IV - Moon 4 (`60003760`) y consume la profundidad real de las órdenes: asks de venta en la estación de origen y bids/asks en una ubicación concreta del mercado destino. Calcula capital, cantidad, impuestos, broker fee, transporte estimado, saltos ESI, beneficio bruto/neto y margen. Si los datos actuales no contienen una operación rentable, muestra un estado vacío en lugar de inventar una oportunidad.
 
 La pestaña **Load Planner** resuelve la primera fase del optimizador: un solo destino, una nave y una carga compuesta. Evalúa segmentos de órdenes, filtra rutas high-sec validando la seguridad de cada sistema con ESI, respeta capital/capacidad y aplica un coste fijo por viaje. Usa una heurística de mochila entera por segmentos de profundidad, documentada en la respuesta de la API; la fase multiestación no se mezcla con este cálculo.
+
+La pantalla principal **Dónde comprar y vender** muestra oportunidades individuales sin configurar previamente el planificador. `mode=jita` restringe la compra a Jita IV-4; `mode=global` compara las ubicaciones representativas sincronizadas. La respuesta incluye `diagnostics` con artículos, pares analizados y motivos de exclusión, para distinguir una tabla vacía por falta de margen, profundidad, seguridad o filtros.
 
 ## Verificación
 
