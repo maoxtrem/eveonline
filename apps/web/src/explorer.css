@@ -35,3 +35,18 @@
 .market-scan-status{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:8px;padding:12px 14px;background:#0f1c24;border:1px solid #26404b;border-radius:6px;color:#a6bdc2;font-size:11px}
 .market-scan-status span{color:#70dce3}.market-scan-status b{color:#e0ecee;font-weight:500}.market-scan-status small{flex-basis:100%;color:#8ba6ad}
 .market-scan-status small.market-offline{color:#ec9283}
+
+
+.market-catalog-panel{display:flex;align-items:end;gap:14px;flex-wrap:wrap;margin-bottom:10px;padding:14px;border:1px solid #26414b;background:#0d1d25;border-radius:7px}
+.market-item-search{position:relative;min-width:260px;flex:2}
+.market-item-search label{display:block;margin-bottom:8px;font:10px 'DM Mono',monospace;color:#7fa9b2}
+.market-item-search input{box-sizing:border-box;width:100%;padding:11px 12px;background:#08151c;border:1px solid #305461;border-radius:5px;color:#d5ecee}
+.market-item-results{position:absolute;z-index:10;left:0;right:0;top:100%;max-height:275px;overflow:auto;border:1px solid #34606a;background:#0a1b23;box-shadow:0 12px 24px #0008}
+.market-item-results button{display:flex;justify-content:space-between;gap:14px;align-items:center;width:100%;padding:9px 11px;color:#d7eced;border:0;border-bottom:1px solid #29434a;background:none;text-align:left;cursor:pointer}
+.market-item-results button:hover{background:#143942}
+.market-item-results small{color:#81a4ab}
+.market-catalog-info{flex:1;min-width:220px;display:flex;flex-direction:column;gap:6px;font-size:11px;color:#839fa7}
+.market-catalog-info b{color:#b9e2e4}
+.market-catalog-info button,.market-clear-item{align-self:flex-start;padding:6px 9px;border:1px solid #2a6571;background:#11323d;color:#80dfe6;border-radius:4px;cursor:pointer;font-size:10px}
+.market-clear-item{max-width:240px}
+@media(max-width:980px){.market-catalog-panel{align-items:stretch;flex-direction:column}.market-item-search,.market-catalog-info{min-width:0}}
