@@ -53,7 +53,7 @@ export default function MarketBrowser(){
  const current=regions.find(r=>r.regionId===region);
  const formatAge=(date:string|null|undefined)=>date?new Date(date).toLocaleString('es-CO'):'Todavía sin sincronizar';
  return <div className="market-browser">
-  <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Catálogo por categorías y órdenes de compra y venta almacenadas en PostgreSQL.</p></div></div>
+  <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Búsqueda manual por categorías: primero revisa dónde comprar y después dónde vender. Los datos vienen de PostgreSQL.</p></div></div>
   <div className="market-browser-toolbar">
    <label><Search size={16}/><input placeholder="Buscar naves, módulos, minerales..." value={term} onChange={e=>{setTerm(e.target.value);setOffset(0)}}/></label>
    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label>
@@ -79,8 +79,8 @@ export default function MarketBrowser(){
       {!selected?<div className="mb-placeholder">Selecciona un artículo para consultar sus órdenes en la región elegida.</div>:<>
         <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>ARTÍCULO SELECCIONADO</small><h2>{selected.name}</h2><span>{current?.name??'Región'} · órdenes públicas</span></div></div>
         {!books?<p>Cargando órdenes almacenadas…</p>:<div className="mb-book-columns">
-          <OrderBook title="Compradores" orders={books.buys} kind="buy"/>
-          <OrderBook title="Vendedores" orders={books.sells} kind="sell"/>
+          <OrderBook title="Vendedores · dónde comprar" orders={books.sells} kind="sell"/>
+          <OrderBook title="Compradores · dónde vender" orders={books.buys} kind="buy"/>
         </div>}
         <p className="mb-note">Órdenes públicas del último lote completo sincronizado. Los precios pueden cambiar antes de operar. Las estructuras privadas no están incluidas.</p>
       </>}
