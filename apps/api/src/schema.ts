@@ -1,0 +1,79 @@
+import { query } from './db.js';
+
+export const MARKET_REGIONS=[
+  {id:10000002,name:'The Forge',slug:'the-forge',priority:1},
+  {id:10000043,name:'Domain',slug:'domain',priority:1},
+  {id:10000032,name:'Sinq Laison',slug:'sinq-laison',priority:1},
+  {id:10000030,name:'Heimatar',slug:'heimatar',priority:1},
+  {id:10000042,name:'Metropolis',slug:'metropolis',priority:1},
+  {id:10000016,name:'Lonetrek',slug:'lonetrek',priority:2},
+  {id:10000033,name:'The Citadel',slug:'the-citadel',priority:2},
+  {id:10000064,name:'Essence',slug:'essence',priority:2},
+  {id:10000068,name:'Verge Vendor',slug:'verge-vendor',priority:2},
+  {id:10000037,name:'Everyshore',slug:'everyshore',priority:2},
+  {id:10000020,name:'Tash-Murkon',slug:'tash-murkon',priority:2}
+] as const;
+
+export async function ensureSchema(){
+  await query(`
+    CREATE TABLE IF NOT EXISTS item_types (
+      type_id INTEGER PRIMARY KEY, name TEXT NOT NULL, group_id INTEGER,
+      market_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    ALTER TABLE item_types ADD COLUMN IF NOT EXISTS volume_m3 DOUBLE PRECISION;
+    CREATE INDEX IF NOT EXISTS item_types_market_group ON item_types(market_group_id);
+    CREATE INDEX IF NOT EXISTS item_types_name_idx ON item_types(lower(name));
+    CREATE TABLE IF NOT EXISTS market_groups (
+      group_id INTEGER PRIMARY KEY, name TEXT NOT NULL,
+      parent_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS market_groups_parent ON market_groups(parent_group_id);
+    CREATE TABLE IF NOT EXISTS market_regions (
+      region_id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS market_orders (
+      order_id BIGINT PRIMARY KEY, type_id INTEGER NOT NULL REFERENCES item_types(type_id),
+      region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      system_id INTEGER, location_id BIGINT,
+      is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL, volume_remain BIGINT NOT NULL,
+      issued TIMESTAMPTZ NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
+    CREATE INDEX IF NOT EXISTS market_orders_region_location ON market_orders(region_id, location_id, type_id, is_buy_order);
+    CREATE TABLE IF NOT EXISTS market_history (
+      type_id INTEGER NOT NULL REFERENCES item_types(type_id),
+      region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      date DATE NOT NULL, average NUMERIC NOT NULL, highest NUMERIC NOT NULL,
+      lowest NUMERIC NOT NULL, volume BIGINT NOT NULL, order_count INTEGER NOT NULL,
+      fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(type_id, region_id, date)
+    );
+    CREATE INDEX IF NOT EXISTS market_history_lookup ON market_history(type_id, region_id, date DESC);
+    CREATE TABLE IF NOT EXISTS sync_status (
+      type_id INTEGER NOT NULL, region_id INTEGER NOT NULL, endpoint TEXT NOT NULL,
+      status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT,
+      PRIMARY KEY(type_id, region_id, endpoint)
+    );
+    CREATE TABLE IF NOT EXISTS market_region_sync (
+      region_id INTEGER PRIMARY KEY REFERENCES market_regions(region_id),
+      status TEXT NOT NULL DEFAULT 'pending',
+      last_success_at TIMESTAMPTZ, started_at TIMESTAMPTZ,
+      next_sync_at TIMESTAMPTZ, orders_count INTEGER NOT NULL DEFAULT 0,
+      page_count INTEGER NOT NULL DEFAULT 0, pages_done INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS market_order_stage (
+      run_id UUID NOT NULL, region_id INTEGER NOT NULL,
+      order_id BIGINT NOT NULL, type_id INTEGER NOT NULL,
+      system_id INTEGER, location_id BIGINT,
+      is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL,
+      volume_remain BIGINT NOT NULL, issued TIMESTAMPTZ NOT NULL,
+      PRIMARY KEY(run_id,order_id)
+    );
+    CREATE INDEX IF NOT EXISTS market_order_stage_region ON market_order_stage(run_id,region_id);
+  `);
+  for(const r of MARKET_REGIONS){
+    await query(`INSERT INTO market_regions(region_id,name,slug) VALUES($1,$2,$3)
+      ON CONFLICT(region_id) DO UPDATE SET name=excluded.name,slug=excluded.slug`,[r.id,r.name,r.slug]);
+    await query('INSERT INTO market_region_sync(region_id) VALUES($1) ON CONFLICT DO NOTHING',[r.id]);
+  }
+}
