@@ -50,3 +50,9 @@
 .market-catalog-info button,.market-clear-item{align-self:flex-start;padding:6px 9px;border:1px solid #2a6571;background:#11323d;color:#80dfe6;border-radius:4px;cursor:pointer;font-size:10px}
 .market-clear-item{max-width:240px}
 @media(max-width:980px){.market-catalog-panel{align-items:stretch;flex-direction:column}.market-item-search,.market-catalog-info{min-width:0}}
+
+
+.market-region-summary{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:13px;margin-top:12px;background:#10242d;border:1px solid #2a4b56;border-radius:7px;color:#8caeb6;font-size:11px}
+.market-region-summary b{color:#d6eff0}.market-region-summary span{color:#55d6b3}
+.market-region-summary span.market-sync-error{color:#eaa08e}
+.market-region-summary small{width:100%;color:#78959d;font-size:10px}
