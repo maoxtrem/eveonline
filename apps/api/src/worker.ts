@@ -82,6 +82,15 @@ async function syncRegion(regionId:number,period:number){
       await client.query(`INSERT INTO market_orders(order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,fetched_at)
         SELECT order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,now()
         FROM market_order_stage WHERE run_id=$1`,[runId]);
+      await client.query('DELETE FROM market_order_summary WHERE region_id=$1',[regionId]);
+      await client.query(`INSERT INTO market_order_summary(region_id,type_id,location_id,system_id,best_ask,best_bid,ask_volume,bid_volume,updated_at)
+        SELECT region_id,type_id,location_id,MAX(system_id),
+          MIN(price) FILTER (WHERE NOT is_buy_order),
+          MAX(price) FILTER (WHERE is_buy_order),
+          COALESCE(SUM(volume_remain) FILTER (WHERE NOT is_buy_order),0),
+          COALESCE(SUM(volume_remain) FILTER (WHERE is_buy_order),0),now()
+        FROM market_orders WHERE region_id=$1
+        GROUP BY region_id,type_id,location_id`,[regionId]);
       await client.query(`UPDATE market_region_sync SET status='ready',last_success_at=now(),next_sync_at=now()+($2::integer*interval '1 millisecond'),
         orders_count=$3,page_count=$4,pages_done=$4,last_error=null,updated_at=now() WHERE region_id=$1`,[regionId,period,count,pages]);
       await client.query('COMMIT');
@@ -102,9 +111,11 @@ async function main(){
   process.on('SIGTERM',()=>{stopping=true});
   process.on('SIGINT',()=>{stopping=true});
   await ensureSchema();
-  await query(`DELETE FROM market_order_stage WHERE run_id IN
-    (SELECT DISTINCT run_id FROM market_order_stage WHERE region_id IN
-      (SELECT region_id FROM market_region_sync WHERE status<>'running'))`);
+  // A restarted worker cannot resume a partial ESI snapshot safely; discard staged pages.
+  await query('TRUNCATE market_order_stage');
+  await query(`UPDATE market_region_sync SET status='pending',pages_done=0,
+    next_sync_at=now(),last_error='Previous download interrupted'
+    WHERE status='running'`);
   console.log('Market worker started');
   let lastCatalogCheck=0;
   while(!stopping){
