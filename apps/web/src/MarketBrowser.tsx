@@ -15,10 +15,12 @@ export default function MarketBrowser(){
  const [parent,setParent]=useState<number|null>(null);
  const [items,setItems]=useState<Item[]>([]);
  const [term,setTerm]=useState('');
- const [region,setRegion]=useState(0);
+ const [selectedRegionIds,setSelectedRegionIds]=useState<number[]|null>(null);
+ const [regionsOpen,setRegionsOpen]=useState(false);
  const [regions,setRegions]=useState<Region[]>([]);
  const [selected,setSelected]=useState<Item|null>(null); const [detail,setDetail]=useState<any>(null); const [highSecOnly,setHighSecOnly]=useState(false);
  const [books,setBooks]=useState<{buys:Order[];sells:Order[];sync:Region|null}|null>(null);
+ const [booksLoading,setBooksLoading]=useState(false);
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState('');
  const [offset,setOffset]=useState(0);
@@ -42,23 +44,56 @@ export default function MarketBrowser(){
   return()=>{valid=false};
  },[parent,term,offset]);
  useEffect(()=>{
-  let valid=true;setBooks(null);
-  if(!selected)return;
-  void Promise.all([json<any>(`${API}/api/items/${selected.typeId}`),json<{buys:Order[];sells:Order[];sync:Region|null}>(`${API}/api/market/orders/local?typeId=${selected.typeId}&regionId=${region}&highSecOnly=${highSecOnly}`)])
-    .then(([d,b])=>{if(valid){setDetail(d);setBooks(b)}}).catch(e=>{if(valid)setError(String(e))});
+  let valid=true;setBooks(null);setError('');
+  if(!selected||selectedRegionIds?.length===0){setBooksLoading(false);return}
+  setBooksLoading(true);
+  const regionParams=selectedRegionIds===null?'regionId=0':`regionIds=${selectedRegionIds.join(',')}`;
+  void Promise.all([json<any>(`${API}/api/items/${selected.typeId}`),json<{buys:Order[];sells:Order[];sync:Region|null}>(`${API}/api/market/orders/local?typeId=${selected.typeId}&${regionParams}&highSecOnly=${highSecOnly}`)])
+    .then(([d,b])=>{if(valid){setDetail(d);setBooks(b)}})
+    .catch(e=>{if(valid)setError(String(e))})
+    .finally(()=>{if(valid)setBooksLoading(false)});
   return()=>{valid=false};
- },[selected,region,highSecOnly]);
+ },[selected,selectedRegionIds,highSecOnly]);
  const pickItem=(item:Item)=>{setSelected(item)};
- const current=regions.find(r=>r.regionId===region);
  const synced=regions.filter(r=>r.lastSuccessAt);
+ const checkedIds=selectedRegionIds??regions.map(r=>r.regionId);
+ const chosen=regions.filter(r=>checkedIds.includes(r.regionId));
+ const chosenSynced=chosen.filter(r=>r.lastSuccessAt);
+ const toggleRegion=(id:number)=>{
+  setSelectedRegionIds(current=>{
+   const all=current??regions.map(r=>r.regionId);
+   return all.includes(id)?all.filter(v=>v!==id):[...all,id];
+  });
+ };
+ const selectionLabel=selectedRegionIds===null?'Todas las regiones':`${chosen.length} de ${regions.length} regiones`;
+
  const formatAge=(date:string|null|undefined)=>date?new Date(date).toLocaleString('es-CO'):'Todavía sin sincronizar';
  return <div className="market-browser">
   <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Búsqueda manual por categorías: primero revisa dónde comprar y después dónde vender. Los datos vienen de PostgreSQL.</p></div></div>
   <div className="market-browser-toolbar">
-    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}><option value={0}>Todas las regiones sincronizadas</option>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label><label className="mb-highsec"><input type="checkbox" checked={highSecOnly} onChange={e=>setHighSecOnly(e.target.checked)}/><ShieldCheck size={14}/> High-sec only</label>
-    <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{region===0?`${synced.length} regiones disponibles`:current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
+    <div className="mb-region-filter">
+      <button type="button" className="mb-region-trigger" aria-expanded={regionsOpen} onClick={()=>setRegionsOpen(v=>!v)}>
+        <span>Regiones: <strong>{selectionLabel}</strong></span>{regionsOpen?<ChevronDown size={15}/>:<ChevronRight size={15}/>}
+      </button>
+      {regionsOpen&&<div className="mb-region-menu">
+        <div className="mb-region-actions">
+          <button type="button" onClick={()=>setSelectedRegionIds(null)}>Marcar todas</button>
+          <button type="button" onClick={()=>setSelectedRegionIds([])}>Desmarcar todas</button>
+        </div>
+        <div className="mb-region-options">
+          {regions.map(r=><label key={r.regionId}>
+            <input type="checkbox" checked={checkedIds.includes(r.regionId)} onChange={()=>toggleRegion(r.regionId)}/>
+            <span>{r.name}</span>
+            <small className={r.lastSuccessAt?'mb-ready':'mb-wait'}>{r.lastSuccessAt?'Con datos':'Pendiente'}</small>
+          </label>)}
+        </div>
+        <button type="button" className="mb-region-close" onClick={()=>setRegionsOpen(false)}>Listo</button>
+      </div>}
+    </div>
+    <label className="mb-highsec"><input type="checkbox" checked={highSecOnly} onChange={e=>setHighSecOnly(e.target.checked)}/><ShieldCheck size={14}/> High-sec only</label>
+    <span className={chosenSynced.length?'mb-ready':'mb-wait'}>{chosenSynced.length} regiones seleccionadas con datos</span>
   </div>
-  <p className="market-browser-date">{region===0?`Comparando las ${synced.length} regiones que ya tienen datos sincronizados. Se muestran las mejores órdenes de cada lado en todos esos mercados.`:`Última sincronización: ${formatAge(current?.lastSuccessAt)}. ${current?.ordersCount??0} órdenes · ${current?.pagesDone??0}/${current?.pageCount??0} páginas.`} {current?.error&&<span>Último error: {current.error}</span>}</p>
+  <p className="market-browser-date">{selectedRegionIds?.length===0?'Selecciona al menos una región para ver órdenes.':`Comparando ${chosenSynced.length} regiones sincronizadas de ${chosen.length} seleccionadas. Las órdenes se ordenan por precio entre esos mercados.`}</p>
   <div className="market-browser-panels">
     <aside className="mb-categories">
       <div className="mb-aside-heading">CATÁLOGO DE EVE</div>
@@ -77,13 +112,13 @@ export default function MarketBrowser(){
     </aside>
     <section className="mb-orderbook">
       {error&&<p className="mb-error">{error}</p>}
-      {!selected?<div className="mb-placeholder">Selecciona un artículo para ver vendedores y compradores de todas las regiones sincronizadas.</div>:<>
-        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>{detail?.breadcrumb?.map((x:any)=>x.name).join(' / ')||'ARTÍCULO SELECCIONADO'}</small><h2>{detail?.name??selected.name}</h2><span>{region===0?'Todas las regiones sincronizadas':current?.name??'Región'} · {detail?.volumeM3??selected.volumeM3??'—'} m³ · órdenes públicas</span></div></div>
-        {!books?<p>Cargando órdenes almacenadas…</p>:<div className="mb-book-columns">
+      {!selected?<div className="mb-placeholder">Selecciona un artículo para ver vendedores y compradores de las regiones marcadas.</div>:<>
+        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>{detail?.breadcrumb?.map((x:any)=>x.name).join(' / ')||'ARTÍCULO SELECCIONADO'}</small><h2>{detail?.name??selected.name}</h2><span>{selectionLabel} · {detail?.volumeM3??selected.volumeM3??'—'} m³ · órdenes públicas</span></div></div>
+        {selectedRegionIds?.length===0?<p>Marca una o más regiones para consultar el mercado.</p>:booksLoading?<p>Cargando órdenes almacenadas…</p>:!books?<p>No hay órdenes disponibles para mostrar.</p>:<div className="mb-book-columns">
           <OrderBook title="Vendedores · dónde comprar" orders={books.sells} kind="sell"/>
           <OrderBook title="Compradores · dónde vender" orders={books.buys} kind="buy"/>
         </div>}
-        <p className="mb-note">Se muestran hasta 200 órdenes de menor precio de venta y 200 de mayor precio de compra, entre las regiones sincronizadas. Los precios pueden cambiar antes de operar. Las estructuras privadas no están incluidas.</p>
+        <p className="mb-note">Se muestran hasta 200 órdenes de menor precio de venta y 200 de mayor precio de compra, únicamente entre las regiones marcadas y sincronizadas. Los precios pueden cambiar antes de operar. Las estructuras privadas no están incluidas.</p>
       </>}
     </section>
   </div>
