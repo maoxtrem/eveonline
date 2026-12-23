@@ -3,7 +3,18 @@ import { Clipboard, Copy, Filter, LoaderCircle, Map, RefreshCw, Route, ShieldChe
 import './explorer.css';
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001'; const fmt=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(n));
 export default function Explorer(){
- const [mode,setMode]=useState<'hub'|'global'>('hub');const [origin,setOrigin]=useState('jita');const [strategy,setStrategy]=useState<'immediate'|'order'>('immediate');const [capital,setCapital]=useState('1000000');const [capacity,setCapacity]=useState('5000');const [minProfit,setMinProfit]=useState('0');const [transportPerJump,setTransportPerJump]=useState('0');const [destination,setDestination]=useState('all');const [sort,setSort]=useState('profit');const [onlyProfitable,setOnlyProfitable]=useState(true);const [data,setData]=useState<any>(null);const [selected,setSelected]=useState<any>(null);const [loading,setLoading]=useState(false);const [error,setError]=useState('');const [apiState,setApiState]=useState<'checking'|'online'|'error'>('checking');const [esiState,setEsiState]=useState<'checking'|'online'|'error'>('checking');const [esiMessage,setEsiMessage]=useState('');const [scan,setScan]=useState<any>(null);
+ const [mode,setMode]=useState<'hub'|'global'>('hub');const [origin,setOrigin]=useState('jita');const [strategy,setStrategy]=useState<'immediate'|'order'>('immediate');const [capital,setCapital]=useState('1000000');const [capacity,setCapacity]=useState('5000');const [minProfit,setMinProfit]=useState('0');const [transportPerJump,setTransportPerJump]=useState('0');const [destination,setDestination]=useState('all');const [sort,setSort]=useState('profit');const [onlyProfitable,setOnlyProfitable]=useState(true);const [data,setData]=useState<any>(null);const [selected,setSelected]=useState<any>(null);const [loading,setLoading]=useState(false);const [error,setError]=useState('');const [apiState,setApiState]=useState<'checking'|'online'|'error'>('checking');const [esiState,setEsiState]=useState<'checking'|'online'|'error'>('checking');const [esiMessage,setEsiMessage]=useState('');const [scan,setScan]=useState<any>(null);const [itemQuery,setItemQuery]=useState('');const [itemMatches,setItemMatches]=useState<Array<{typeId:number;name:string}>>([]);const [selectedType,setSelectedType]=useState<{typeId:number;name:string}|null>(null);const [catalog,setCatalog]=useState<any>(null);
+ useEffect(()=>{
+   const controller=new AbortController();
+   if(itemQuery.trim().length<2){setItemMatches([]);return()=>controller.abort()}
+   const timer=setTimeout(()=>{fetch(`${API}/api/items/search?q=${encodeURIComponent(itemQuery.trim())}`,{signal:controller.signal}).then(r=>r.ok?r.json():[]).then(v=>setItemMatches(Array.isArray(v)?v:[])).catch(()=>{})},350);
+   return()=>{clearTimeout(timer);controller.abort()}
+ },[itemQuery]);
+ useEffect(()=>{
+   const refresh=()=>fetch(`${API}/api/catalog/status`).then(r=>r.ok?r.json():null).then(setCatalog).catch(()=>{});
+   void refresh();const timer=setInterval(()=>void refresh(),8000);
+   return()=>clearInterval(timer);
+ },[]);
  const checkConnections=async()=>{
    try{const r=await fetch(`${API}/health`);setApiState(r.ok?'online':'error')}catch{setApiState('error')}
    try{const r=await fetch(`${API}/api/esi/status`);if(!r.ok)throw Error(`HTTP ${r.status}`);const info=await r.json();setEsiState(info.state==='online'?'online':'error');setEsiMessage(info.message??'')}catch(e){setEsiState('error');setEsiMessage(e instanceof Error?e.message:'Sin respuesta')}
@@ -15,7 +26,7 @@ export default function Explorer(){
    let timer:ReturnType<typeof setInterval>|undefined;
    const poll=async()=>{try{const response=await fetch(`${API}/api/explorer/status?scanId=${encodeURIComponent(scanId)}`);if(response.ok)setScan(await response.json())}catch{}};
    try{
-     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,strategy,destinations:destination==='all'?'amarr,dodixie,rens,hek':destination,includeLosses:'true',transportPerJump,scanId});
+     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,strategy,destinations:destination==='all'?'amarr,dodixie,rens,hek':destination,includeLosses:'true',transportPerJump,scanId,...(selectedType?{itemId:String(selectedType.typeId)}:{})});
      timer=setInterval(()=>{void poll()},1200);
      const r=await fetch(`${API}/api/explorer?${p}`);
      if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string'){if(body.message.includes('Invalid enum value')&&body.message.includes('hub'))message='El backend está ejecutando una versión antigua que no admite el origen hub. Actualiza main y recrea el contenedor API con docker compose up -d --force-recreate api';else message+=`: ${body.message}`}}catch{}throw Error(message)}
@@ -28,7 +39,19 @@ export default function Explorer(){
  useEffect(()=>{void run()},[mode,origin,strategy]);
  const rows=useMemo(()=>[...(data?.opportunities??[])].filter(o=>!onlyProfitable||o.netProfit>0).sort((a,b)=>sort==='margin'?b.margin-a.margin:sort==='jumps'?a.jumps-b.jumps:b.netProfit-a.netProfit),[data,sort,onlyProfitable]);
  const copy=()=>selected&&navigator.clipboard?.writeText(`COMPRA Y VENTA: ${selected.name}\n1. COMPRA ${fmt(selected.quantity)} unidades en ${selected.sourceStation} (${selected.sourceSystem}) a ${fmt(selected.buyPrice)} ISK/unidad. Inversión: ${fmt(selected.investment)} ISK.\n2. TRANSPORTA hasta ${selected.targetStation} (${selected.targetSystem}), ${selected.jumps} saltos.\n3. ${selected.strategy==='order'?'PUBLICA ORDEN DE VENTA':'VENDE A COMPRADORES'} a ${fmt(selected.sellPrice)} ISK/unidad. Ingresos: ${fmt(selected.revenue)} ISK.\nRESULTADO ESTIMADO: ${fmt(selected.netProfit)} ISK después de impuestos y del transporte configurado.\n${Number(selected.transportCost)===0?'Transporte no incluido.':''} Los precios pueden cambiar.`);
- return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">TRADE FINDER / REAL ESI ORDERS</p><h1>Dónde comprar y vender</h1><p className="subhead">Compara dónde comprar y vender con precios ESI. Global analiza cinco regiones, no todo New Eden.</p></div><button className="sync" onClick={run}><RefreshCw size={15}/>{loading?'SCANNING':'REFRESH MARKET'}</button></div><div className="explorer-filters">
+ return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">TRADE FINDER / REAL ESI ORDERS</p><h1>Dónde comprar y vender</h1><p className="subhead">Compara dónde comprar y vender con precios ESI. Global analiza cinco regiones, no todo New Eden.</p></div><button className="sync" onClick={run}><RefreshCw size={15}/>{loading?'SCANNING':'REFRESH MARKET'}</button></div><div className="market-catalog-panel">
+  <div className="market-item-search"><label htmlFor="market-item-search">BUSCAR PRODUCTO EN EL CATÁLOGO</label>
+    <input id="market-item-search" placeholder="Escribe un objeto (por ejemplo, Tritanium o Rifter)" value={itemQuery} onChange={e=>{setItemQuery(e.target.value);setSelectedType(null)}}/>
+    {itemMatches.length>0&&<div className="market-item-results">{itemMatches.map(t=><button type="button" key={t.typeId} onClick={()=>{setSelectedType(t);setItemQuery(t.name);setItemMatches([])}}>{t.name}<small>#{t.typeId}</small></button>)}</div>}
+  </div>
+  {selectedType&&<button className="market-clear-item" onClick={()=>{setSelectedType(null);setItemQuery('');setItemMatches([])}}>Quitar filtro: {selectedType.name} ×</button>}
+  <div className="market-catalog-info">
+    <b>Catálogo EVE: {catalog?.catalogSize??0} artículos indexados</b>
+    <span>{catalog?.state==='running'? `Sincronizando catálogo SDE: ${catalog.processed??0} registros procesados`:catalog?.state==='complete'?'Catálogo SDE sincronizado':catalog?.state==='error'? `Error SDE: ${catalog.error??'desconocido'}`:'Catálogo local disponible; se ampliará mediante SDE'}</span>
+    <button onClick={async()=>{try{await fetch(`${API}/api/catalog/sync`,{method:'POST'});}catch{}}}>Actualizar catálogo</button>
+  </div>
+</div>
+<div className="explorer-filters">
   <label>COMPRAR EN<select value={origin} onChange={e=>setOrigin(e.target.value)} disabled={mode==='global'}><option value="jita">Jita IV-4</option><option value="amarr">Amarr VIII</option><option value="dodixie">Dodixie IX-20</option><option value="rens">Rens VI-8</option><option value="hek">Hek VIII-12</option></select></label>
   <label>DESTINO<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="all">Todos los mercados consultados</option><option value="dodixie">Dodixie</option><option value="amarr">Amarr</option><option value="rens">Rens</option><option value="hek">Hek</option></select></label>
   <label>CAPITAL ISK<input value={capital} onChange={e=>setCapital(e.target.value)}/></label>
