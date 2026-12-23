@@ -5,7 +5,7 @@ import MarketBrowser from './MarketBrowser';
 import './styles.css';
 
 export default function App(){
- const [section,setSection]=useState<'market'|'opportunities'>('opportunities');
+ const [section,setSection]=useState<'market'|'opportunities'>('market');
  return <div className="app">
   <aside>
    <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>EVE<span>MI</span></strong><small>MARKET INTELLIGENCE</small></div></div>

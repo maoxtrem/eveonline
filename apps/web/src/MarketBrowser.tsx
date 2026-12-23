@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ChevronDown, ChevronRight, Folder, RefreshCw, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, RefreshCw, Search, ShieldCheck } from 'lucide-react';
 import './market-browser.css';
 
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001';
 const number=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(Number(n));
 type Category={groupId:number;name:string;parentGroupId:number|null;directItems:number};
 type Item={typeId:number;name:string;marketGroupId:number|null;volumeM3:number|null};
-type Order={orderId:number;locationId:number;locationName:string;isBuyOrder:boolean;price:number;volumeRemain:number;issued:string};
+type Order={orderId:number;locationId:number;locationName:string;systemName:string;systemId:number;regionName:string;isBuyOrder:boolean;price:number;volumeRemain:number;issued:string;range:string|null;securityClass:string;expiresAt:string|null;jumps:number|null};
 type Region={regionId:number;name:string;slug:string;status:string;lastSuccessAt:string|null;ordersCount:number;pageCount:number;pagesDone:number;error:string|null};
 async function json<T>(url:string):Promise<T>{const r=await fetch(url);if(!r.ok)throw Error(`API HTTP ${r.status}`);return r.json() as Promise<T>}
 export default function MarketBrowser(){
@@ -17,7 +17,7 @@ export default function MarketBrowser(){
  const [term,setTerm]=useState('');
  const [region,setRegion]=useState(10000002);
  const [regions,setRegions]=useState<Region[]>([]);
- const [selected,setSelected]=useState<Item|null>(null);
+ const [selected,setSelected]=useState<Item|null>(null); const [detail,setDetail]=useState<any>(null); const [highSecOnly,setHighSecOnly]=useState(false);
  const [books,setBooks]=useState<{buys:Order[];sells:Order[];sync:Region|null}|null>(null);
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState('');
@@ -44,17 +44,17 @@ export default function MarketBrowser(){
  useEffect(()=>{
   let valid=true;setBooks(null);
   if(!selected)return;
-  void json<{buys:Order[];sells:Order[];sync:Region|null}>(`${API}/api/market/orders/local?typeId=${selected.typeId}&regionId=${region}`)
-    .then(d=>{if(valid)setBooks(d)}).catch(e=>{if(valid)setError(String(e))});
+  void Promise.all([json<any>(`${API}/api/items/${selected.typeId}`),json<{buys:Order[];sells:Order[];sync:Region|null}>(`${API}/api/market/orders/local?typeId=${selected.typeId}&regionId=${region}&highSecOnly=${highSecOnly}`)])
+    .then(([d,b])=>{if(valid){setDetail(d);setBooks(b)}}).catch(e=>{if(valid)setError(String(e))});
   return()=>{valid=false};
- },[selected,region]);
+ },[selected,region,highSecOnly]);
  const pickItem=(item:Item)=>{setSelected(item)};
  const current=regions.find(r=>r.regionId===region);
  const formatAge=(date:string|null|undefined)=>date?new Date(date).toLocaleString('es-CO'):'Todavía sin sincronizar';
  return <div className="market-browser">
   <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Búsqueda manual por categorías: primero revisa dónde comprar y después dónde vender. Los datos vienen de PostgreSQL.</p></div></div>
   <div className="market-browser-toolbar">
-    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label>
+    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label><label className="mb-highsec"><input type="checkbox" checked={highSecOnly} onChange={e=>setHighSecOnly(e.target.checked)}/><ShieldCheck size={14}/> High-sec only</label>
     <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
   </div>
   <p className="market-browser-date">Última sincronización: {formatAge(current?.lastSuccessAt)}. {current?.ordersCount??0} órdenes · {current?.pagesDone??0}/{current?.pageCount??0} páginas. {current?.error&&<span>Último error: {current.error}</span>}</p>
@@ -77,7 +77,7 @@ export default function MarketBrowser(){
     <section className="mb-orderbook">
       {error&&<p className="mb-error">{error}</p>}
       {!selected?<div className="mb-placeholder">Selecciona un artículo para consultar sus órdenes en la región elegida.</div>:<>
-        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>ARTÍCULO SELECCIONADO</small><h2>{selected.name}</h2><span>{current?.name??'Región'} · órdenes públicas</span></div></div>
+        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>{detail?.breadcrumb?.map((x:any)=>x.name).join(' / ')||'ARTÍCULO SELECCIONADO'}</small><h2>{detail?.name??selected.name}</h2><span>{detail?.marketGroup??current?.name??'Región'} · {detail?.volumeM3??selected.volumeM3??'—'} m³ · órdenes públicas</span></div></div>
         {!books?<p>Cargando órdenes almacenadas…</p>:<div className="mb-book-columns">
           <OrderBook title="Vendedores · dónde comprar" orders={books.sells} kind="sell"/>
           <OrderBook title="Compradores · dónde vender" orders={books.buys} kind="buy"/>
@@ -123,9 +123,10 @@ function CategoryNode({category,level,selectedId,onPick}:{category:Category;leve
 }
 
 function OrderBook({title,orders,kind}:{title:string;orders:Order[];kind:'buy'|'sell'}){
- return <div className="mb-book"><h3 className={kind==='buy'?'mb-buy':'mb-sell'}>{title} ({orders.length})</h3>
-   <div className="mb-book-head"><span>Precio ISK</span><span>Cantidad</span><span>Estación</span></div>
-   {orders.map(o=><div className="mb-book-row" key={o.orderId}><span className={kind==='buy'?'mb-buy':'mb-sell'}>{number(o.price)}</span><span>{number(o.volumeRemain)}</span><span title={o.locationName}>{o.locationName}</span></div>)}
+ const [sort,setSort]=useState<'price'|'quantity'|'jumps'>('price');const sorted=[...orders].sort((a,b)=>{const av=sort==='price'?a.price:sort==='quantity'?a.volumeRemain:(a.jumps??999);const bv=sort==='price'?b.price:sort==='quantity'?b.volumeRemain:(b.jumps??999);return kind==='buy'?bv-av:av-bv});
+ return <div className="mb-book"><div className="mb-book-title"><h3 className={kind==='buy'?'mb-buy':'mb-sell'}>{title} ({orders.length})</h3><label>Ordenar <select value={sort} onChange={e=>setSort(e.target.value as any)}><option value="price">Precio</option><option value="quantity">Cantidad</option><option value="jumps">Saltos</option></select></label></div>
+   <div className="mb-book-head"><span>Precio ISK</span><span>Cantidad</span><span>Estación / estructura</span><span>Sistema</span><span>Región</span><span>Seguridad</span><span>Expira</span><span>Saltos</span>{kind==='buy'&&<span>Rango</span>}</div>
+   {sorted.map(o=><div className="mb-book-row" key={o.orderId}><span className={kind==='buy'?'mb-buy':'mb-sell'}>{number(o.price)}</span><span>{number(o.volumeRemain)}</span><span title={o.locationName}>{o.locationName}</span><span>{o.systemName}</span><span>{o.regionName}</span><span className={o.securityClass==='high-sec'?'mb-buy':o.securityClass==='low-sec'?'mb-range':'mb-error'}>{o.securityClass}</span><span>{o.expiresAt?new Date(o.expiresAt).toLocaleDateString('es-CO'):'No disponible'}</span><span>{o.jumps??'—'}</span>{kind==='buy'&&<span>{o.range??'—'}</span>}</div>)}
    {!orders.length&&<p>No hay órdenes públicas registradas.</p>}
  </div>;
 }

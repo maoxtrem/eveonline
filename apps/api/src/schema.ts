@@ -38,6 +38,8 @@ export async function ensureSchema(){
       is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL, volume_remain BIGINT NOT NULL,
       issued TIMESTAMPTZ NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS duration INTEGER;
+    ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS order_range TEXT;
     CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
     CREATE INDEX IF NOT EXISTS market_orders_region_location ON market_orders(region_id, location_id, type_id, is_buy_order);
     CREATE TABLE IF NOT EXISTS market_history (
@@ -87,6 +89,8 @@ export async function ensureSchema(){
       volume_remain BIGINT NOT NULL, issued TIMESTAMPTZ NOT NULL,
       PRIMARY KEY(run_id,order_id)
     );
+    ALTER TABLE market_order_stage ADD COLUMN IF NOT EXISTS duration INTEGER;
+    ALTER TABLE market_order_stage ADD COLUMN IF NOT EXISTS order_range TEXT;
     CREATE INDEX IF NOT EXISTS market_order_stage_region ON market_order_stage(run_id,region_id);
   `);
   for(const r of MARKET_REGIONS){
