@@ -22,3 +22,11 @@
 .mb-sync-panel>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:9px}.mb-sync-row{background:#10242e;border:1px solid #253f4a;border-radius:5px;padding:10px;display:grid;gap:5px;font-size:12px}.mb-sync-row strong{font-size:10px}.mb-sync-row small{color:#758e99;font-size:10px}
 @media(max-width:1400px){.market-browser-panels{grid-template-columns:180px minmax(210px,260px) minmax(320px,1fr)}.mb-book-columns{grid-template-columns:1fr}}
 @media(max-width:950px){.market-browser-panels{grid-template-columns:1fr}.market-browser .mb-categories{min-height:0}.mb-products,.mb-orderbook{min-height:0}}
+
+
+/* Manual browsing: read the sellers first, then the buyers, at full width. */
+.mb-orderbook .mb-book-columns{display:flex;flex-direction:column;gap:24px}
+.mb-orderbook .mb-book{width:100%}
+.mb-orderbook .mb-book-head,.mb-orderbook .mb-book-row{grid-template-columns:minmax(90px,.65fr) minmax(70px,.5fr) minmax(220px,2fr)}
+.mb-orderbook .mb-book h3{font-size:15px;margin:0 0 11px;padding-bottom:8px;border-bottom:1px solid #284451}
+.mb-orderbook .mb-book-row span:last-child{white-space:normal;overflow-wrap:anywhere}
