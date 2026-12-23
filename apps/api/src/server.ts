@@ -50,6 +50,24 @@ async function ensureCommonTypes() {
 }
 // Broaden coverage from the nineteen demo IDs using real publicly visible Jita sell orders.
 // This is a bounded scan, not a claim to cover the entire New Eden market.
+async function profitableTypesFromSnapshots(
+  sourceRegions:number[],sourceStations:number[],targetRegions:number[],tax:number,limit=160
+){
+  if(!sourceRegions.length||!sourceStations.length||!targetRegions.length)return [];
+  const r=await query<{typeId:number;name:string;spread:number}>(`
+    SELECT s.type_id AS "typeId",COALESCE(NULLIF(i.name,'Type '||s.type_id::text),'Type '||s.type_id::text) AS name,
+      MAX((t.best_bid*(1-$4::float8)-s.best_ask)/s.best_ask)::float8 AS spread
+    FROM market_order_summary s
+    JOIN market_order_summary t ON t.type_id=s.type_id AND t.region_id=ANY($3::integer[])
+      AND t.region_id<>s.region_id AND t.best_bid IS NOT NULL
+    JOIN item_types i ON i.type_id=s.type_id
+    WHERE s.region_id=ANY($1::integer[]) AND s.location_id=ANY($2::bigint[])
+      AND s.best_ask>0 AND t.best_bid>0
+      AND t.best_bid*(1-$4::float8)>s.best_ask
+    GROUP BY s.type_id,i.name ORDER BY spread DESC LIMIT $5
+  `,[sourceRegions,sourceStations,targetRegions,tax,limit]);
+  return r.rows;
+}
 async function explorerTypes(originRegionId=10000002,originStationId=jitaStationId) {
   const seeds=await ensureCommonTypes();
   try{
@@ -314,7 +332,12 @@ app.get('/api/explorer', async (req) => {
   if(explorerScans.size>50){for(const [id,v] of explorerScans){if(Date.now()-Date.parse(v.updatedAt)>3_600_000)explorerScans.delete(id)}}
   explorerScans.set(scanId,{state:'running',stage:'Preparando catálogo de EVE',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),fetchedBooks:0,analyzedPairs:0,found:0,itemsPlanned:0});
   try{
-  const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const originHub=tradeHubs[params.mode==='jita'?'jita':params.origin];const regions=explorerDestinations.filter(d=>requested.has(d.name.toLowerCase())&&d.name.toLowerCase()!==originHub.name.toLowerCase());const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await explorerTypes(originHub.regionId,originHub.stationId);updateScan(scanId,{stage:'Consultando órdenes de mercado',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
+  const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const originHub=tradeHubs[params.mode==='jita'?'jita':params.origin];const regions=explorerDestinations.filter(d=>requested.has(d.name.toLowerCase())&&d.name.toLowerCase()!==originHub.name.toLowerCase());const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await profitableTypesFromSnapshots(
+    params.mode==='global'?destinationConfig.map(d=>d.regionId):[originHub.regionId],
+    params.mode==='global'?Object.values(tradeHubs).map(h=>h.stationId):[originHub.stationId],
+    (params.mode==='global'?destinationConfig:regions).map(d=>d.regionId),
+    params.salesTax,160
+  );updateScan(scanId,{stage:'Consultando resúmenes de órdenes en PostgreSQL',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
     const key=`${regionId}:${typeId}`;
     if(!orderCache.has(key)){
@@ -328,7 +351,13 @@ app.get('/api/explorer', async (req) => {
   };
   const locations=(orders:any[],buy:boolean)=>{const grouped=new Map<number,any[]>();for(const o of orders.filter(x=>Boolean(x.is_buy_order)===buy)){const id=Number(o.location_id);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id)!.push(o)}return [...grouped.entries()]};
   const addCandidate=async(type:any,sourceRegion:any,targetRegion:any,sourceOrders:any[],targetOrders:any,sourceLocation:number,targetLocation:number,sourceSystem:number,targetSystem:number)=>{
-    diagnostics.pairsAnalyzed++;if(diagnostics.pairsAnalyzed%4===0)updateScan(scanId,{analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,stage:'Evaluando precios y seguridad de rutas'});const route=await secureRouteBetween(sourceSystem,targetSystem);if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId)),capacity:params.capacity});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
+    diagnostics.pairsAnalyzed++;
+    if(params.strategy==='immediate'){
+      const minAsk=Math.min(...sourceOrders.filter((o:any)=>!o.is_buy_order&&Number(o.location_id)===sourceLocation).map((o:any)=>Number(o.price)));
+      const maxBid=Math.max(...targetOrders.filter((o:any)=>o.is_buy_order&&Number(o.location_id)===targetLocation).map((o:any)=>Number(o.price)));
+      if(!Number.isFinite(minAsk)||!Number.isFinite(maxBid)||maxBid*(1-params.salesTax)<=minAsk){diagnostics.excluded.filters++;return;}
+    }
+    if(diagnostics.pairsAnalyzed%4===0)updateScan(scanId,{analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,stage:'Evaluando precios y seguridad de rutas'});const route=await secureRouteBetween(sourceSystem,targetSystem);if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId)),capacity:params.capacity});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
   };
   if(params.mode!=='global'){
     const source=destinationConfig.find(d=>d.name.toLowerCase()===originHub.name.toLowerCase())!;for(const type of types){const sourceOrders=await getOrders(source.regionId,Number(type.typeId));const sourceAsks=sourceOrders.filter(o=>!o.is_buy_order&&Number(o.location_id)===originHub.stationId);if(!sourceAsks.length){diagnostics.excluded.noSourceOrders++;continue}for(const target of regions){if(target.name===source.name)continue;const targetOrders=await getOrders(target.regionId,Number(type.typeId));const targetGroups=locations(targetOrders,params.strategy==='immediate');if(!targetGroups.length){diagnostics.excluded.noTargetOrders++;continue}targetGroups.sort((a,b)=>{const av=Math.max(...a[1].map(o=>Number(o.price))),bv=Math.max(...b[1].map(o=>Number(o.price)));return params.strategy==='immediate'?bv-av:av-bv});for(const [location,orders] of targetGroups.slice(0,8)){const targetSystem=Number(orders[0].system_id??target.systemId);await addCandidate(type,source,target,sourceOrders,targetOrders,originHub.stationId,location,originHub.systemId,targetSystem)}}}
