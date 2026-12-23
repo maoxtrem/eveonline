@@ -51,21 +51,30 @@ async function ensureCommonTypes() {
 // Broaden coverage from the nineteen demo IDs using real publicly visible Jita sell orders.
 // This is a bounded scan, not a claim to cover the entire New Eden market.
 async function profitableTypesFromSnapshots(
-  sourceRegions:number[],sourceStations:number[],targetRegions:number[],tax:number,limit=160
+  sourceRegions:number[],sourceStations:number[],targetRegions:number[],
+  tax:number,capital:number,capacity:number,limit=80
 ){
   if(!sourceRegions.length||!sourceStations.length||!targetRegions.length)return [];
-  const r=await query<{typeId:number;name:string;spread:number}>(`
-    SELECT s.type_id AS "typeId",COALESCE(NULLIF(i.name,'Type '||s.type_id::text),'Type '||s.type_id::text) AS name,
-      MAX((t.best_bid*(1-$4::float8)-s.best_ask)/s.best_ask)::float8 AS spread
+  const r=await query<{typeId:number;name:string;profitUpperBound:number}>(`
+    SELECT s.type_id AS "typeId",i.name,
+      MAX(LEAST(s.ask_volume,t.bid_volume,
+          FLOOR($5::numeric/s.best_ask),
+          FLOOR($6::numeric/i.volume_m3)) *
+        (t.best_bid*(1-$4::numeric)-s.best_ask))::float8 AS "profitUpperBound"
     FROM market_order_summary s
     JOIN market_order_summary t ON t.type_id=s.type_id AND t.region_id=ANY($3::integer[])
       AND t.region_id<>s.region_id AND t.best_bid IS NOT NULL
     JOIN item_types i ON i.type_id=s.type_id
     WHERE s.region_id=ANY($1::integer[]) AND s.location_id=ANY($2::bigint[])
-      AND s.best_ask>0 AND t.best_bid>0
-      AND t.best_bid*(1-$4::float8)>s.best_ask
-    GROUP BY s.type_id,i.name ORDER BY spread DESC LIMIT $5
-  `,[sourceRegions,sourceStations,targetRegions,tax,limit]);
+      AND s.best_ask>0 AND s.best_ask<=$5 AND i.volume_m3>0 AND i.volume_m3<=$6
+      AND s.ask_volume>0 AND t.bid_volume>0
+      AND t.best_bid*(1-$4::numeric)>s.best_ask
+    GROUP BY s.type_id,i.name
+    HAVING MAX(LEAST(s.ask_volume,t.bid_volume,FLOOR($5::numeric/s.best_ask),
+          FLOOR($6::numeric/i.volume_m3)) *
+        (t.best_bid*(1-$4::numeric)-s.best_ask))>0
+    ORDER BY "profitUpperBound" DESC LIMIT $7
+  `,[sourceRegions,sourceStations,targetRegions,tax,capital,capacity,limit]);
   return r.rows;
 }
 async function explorerTypes(originRegionId=10000002,originStationId=jitaStationId) {
@@ -375,7 +384,7 @@ app.get('/api/explorer', async (req) => {
     params.mode==='global'?destinationConfig.map(d=>d.regionId):[originHub.regionId],
     params.mode==='global'?Object.values(tradeHubs).map(h=>h.stationId):[originHub.stationId],
     (params.mode==='global'?destinationConfig:regions).map(d=>d.regionId),
-    params.salesTax,160
+    params.salesTax,params.capital,params.capacity,80
   );updateScan(scanId,{stage:'Consultando resúmenes de órdenes en PostgreSQL',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
     const key=`${regionId}:${typeId}`;
