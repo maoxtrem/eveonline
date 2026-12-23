@@ -1,93 +1,115 @@
-# EVE Market Intelligence v0.1
+# EVEMI — EVE Market Intelligence
 
-MVP local de análisis de mercado para EVE Online. Consulta ESI en tiempo de ejecución, cachea órdenes e histórico en PostgreSQL y no fabrica datos cuando ESI no responde.
+Explorador de mercados públicos de EVE Online y buscador automático de operaciones de compra y venta con margen positivo. Los precios son datos reales de ESI almacenados en PostgreSQL; **no se inventan oportunidades** cuando no hay información.
 
-## Arranque rápido
+## Arranque
 
-Requiere Docker y Docker Compose. Desde este directorio:
-
-```bash
-cp .env.example .env
-docker compose up
-```
-
-Abre `http://localhost:3000`. La API queda en `http://localhost:3001` y el health check en `/health`. La primera búsqueda puede tardar porque resuelve el tipo en ESI; los resultados se guardan en `item_types`.
-
-## Arquitectura
-
-- `apps/web`: React 19 + Vite, dashboard responsive, Recharts y Lucide.
-- `apps/api`: Fastify, cliente ESI con paginación y caché en memoria, persistencia PostgreSQL.
-- `packages/shared`: tipos compartidos.
-- `database`: PostgreSQL 17 con volumen persistente. Las tablas se crean automáticamente al arrancar la API.
-
-## API
-
-- `GET /health`
-- `GET /api/regions`
-- `GET /api/items/search?q=trit`
-- `GET /api/market?typeId=34&regionId=10000002`
-- `GET /api/history?typeId=34&regionId=10000002`
-- `GET /api/sync-status?typeId=34&regionId=10000002`
-- `GET /api/opportunities?destinations=amarr,dodixie,rens,hek&strategy=immediate`
-- `GET /api/load-planner?capital=100000000&capacity=5000`
-- `GET /api/explorer?mode=jita&strategy=immediate&destinations=dodixie`
-
-Regiones iniciales: The Forge (`10000002`) y Domain (`10000043`). Las órdenes se obtienen bajo demanda, se procesan con paginación `x-pages` y se mantienen en cache durante cinco minutos para no golpear ESI en cada render.
-
-La pestaña **Opportunities** parte de Jita IV - Moon 4 (`60003760`) y consume la profundidad real de las órdenes: asks de venta en la estación de origen y bids/asks en una ubicación concreta del mercado destino. Calcula capital, cantidad, impuestos, broker fee, transporte estimado, saltos ESI, beneficio bruto/neto y margen. Si los datos actuales no contienen una operación rentable, muestra un estado vacío en lugar de inventar una oportunidad.
-
-La pestaña **Load Planner** resuelve la primera fase del optimizador: un solo destino, una nave y una carga compuesta. Evalúa segmentos de órdenes, filtra rutas high-sec validando la seguridad de cada sistema con ESI, respeta capital/capacidad y aplica un coste fijo por viaje. Usa una heurística de mochila entera por segmentos de profundidad, documentada en la respuesta de la API; la fase multiestación no se mezcla con este cálculo.
-
-La pantalla principal **Dónde comprar y vender** muestra oportunidades individuales sin configurar previamente el planificador. `mode=jita` restringe la compra a Jita IV-4; `mode=global` compara las ubicaciones representativas sincronizadas. La respuesta incluye `diagnostics` con artículos, pares analizados y motivos de exclusión, para distinguir una tabla vacía por falta de margen, profundidad, seguridad o filtros.
-
-## Verificación
+Requiere Docker Compose. Para iniciar toda la infraestructura:
 
 ```bash
-docker compose up --build
-curl http://localhost:3001/health
-curl 'http://localhost:3001/api/items/search?q=trit'
+docker compose up -d --build --force-recreate
+docker compose ps
+docker compose logs -f worker
 ```
 
-## Pendiente para una siguiente versión
+- Aplicación: http://localhost:3000
+- API: http://localhost:3001
+- PostgreSQL: volumen persistente `postgres_data`.
+- Worker: servicio Docker `worker`, independiente de `api` y `web`.
 
-Resolver nombres públicos de estaciones/sistemas con caché de `universe`, registrar formalmente `sync_status` por endpoint, añadir migraciones numeradas, autenticación opcional, más regiones, pruebas automatizadas y un worker programado. El MVP deja visibles estados vacíos/error cuando ESI o PostgreSQL no están disponibles.
+**La primera descarga no es instantánea**. El worker descarga las órdenes públicas de cada región por páginas. La aplicación puede mostrar mercados aún pendientes sin confundirlos con mercados vacíos.
 
-## Catálogo SDE y búsqueda de mercados (v0.5)
+## Fase 1 — Worker de sincronización (implementada)
 
-La interfaz principal incluye búsqueda directa por nombre de objeto. La lista de objetos
-comercializables se importa en segundo plano desde el SDE oficial de CCP, a PostgreSQL.
-La sincronización comienza si hay menos de 1.000 objetos indexados y también puede
-iniciarse manualmente pulsando **Actualizar catálogo**.
+`apps/api/src/worker.ts` sincroniza inicialmente once regiones, priorizando cinco centros comerciales: The Forge/Jita, Domain/Amarr, Sinq Laison/Dodixie, Heimatar/Rens y Metropolis/Hek. Las seis secundarias son Lonetrek, The Citadel, Essence, Verge Vendor, Everyshore y Tash-Murkon.
 
-- `GET /api/catalog/status`: progreso y artículos importados.
-- `POST /api/catalog/sync`: iniciar importación sin bloquear la API.
-- `GET /api/items/search?q=Rifter`: buscar en el catálogo local.
-- `GET /api/explorer?itemId=587&mode=hub&origin=jita&destinations=amarr&capital=1000000&capacity=5000`: comparar un objeto específico.
+Cada región utiliza **descarga paginada sin filtro de producto** (`GET /markets/{region_id}/orders/?order_type=all&page=N`). Los pedidos se escriben en una tabla de staging temporal por lote (`market_order_stage`). Cuando todas las páginas se han descargado y validado, el worker sustituye **órdenes, resúmenes por estación y metadatos de sincronización en una única transacción**. Si ESI falla, la última versión publicada sigue disponible y el error queda registrado.
 
-Datos estáticos (nombres de objetos, volumen, nombres/seguridad de sistemas) provienen
-de `sde.evetech.net`; las órdenes y rutas en vivo provienen de ESI.
+- Regiones prioritarias: `MARKET_SYNC_INTERVAL_MS=600000` (10 minutos por defecto).
+- Regiones secundarias: `MARKET_SECONDARY_INTERVAL_MS=1800000` (30 minutos por defecto).
+- Evita consultas con frecuencia superior a la caché de cinco minutos de ESI.
+- En 429/5xx aplica reintentos y backoff; solo hay un worker regional por despliegue.
+- Si el proceso se reinicia, descarta lotes incompletos y comienza una descarga limpia.
+- Las tablas se preparan con `apps/api/src/schema.ts` al arrancar API y worker.
 
-Hay cinco centros comerciales como origen y once regiones de destino seleccionables:
-Amarr, Dodixie, Rens, Hek, más Lonetrek, The Citadel, Essence, Verge Vendor,
-Everyshore y Tash-Murkon (Jita sigue disponible como origen). El botón de búsqueda
-automática por defecto compara los cuatro mercados principales distintos del origen.
-Las seis regiones adicionales se consultan **individualmente desde el selector**.
-El modo global automático sigue siendo parcial: compara cinco regiones, no todo New Eden.
-
-No se descargan todas las órdenes de todos los objetos y todas las regiones cada vez:
-una búsqueda automática analiza una muestra acotada; la selección de un objeto
-permite analizar específicamente ese tipo. El resultado muestra la cantidad de
-artículos y pares efectivamente comparados. La ausencia de oportunidades puede
-indicar cobertura insuficiente; no implica que no existan operaciones rentables.
-
-Para verificar la sincronización:
+Verifica:
 
 ```bash
-curl http://localhost:3001/api/catalog/status
-curl -X POST http://localhost:3001/api/catalog/sync
+curl http://localhost:3001/api/sync/regions
+docker compose logs --tail=100 worker
 ```
 
-Si la sincronización SDE falla, la API reportará `state:error` y el motivo en el
-panel del catálogo. Las estructuras privadas que requieren autorización no se
-incluyen en los resultados públicos. Los cálculos de beneficios siguen siendo
-estimaciones basadas en órdenes que pueden cambiar.
+Los estados por región indican `pending`, `running`, `ready` o `error`, número de páginas, fecha del último lote completo y error más reciente. **Solo ejecuta una instancia del worker contra una misma base de datos**, pues esta versión no añade bloqueo distribuido.
+
+## Fase 2 — Catálogo y navegador de mercado (implementada)
+
+Los datos estáticos (`types.jsonl`, `marketGroups.jsonl`) se descargan desde la SDE oficial y se importan a PostgreSQL: nombres, categorías jerárquicas y volúmenes. El worker inicia esta sincronización y vuelve a intentarla diariamente. El menú «Explorar mercado» presenta:
+
+- Navegación por categorías y subcategorías.
+- Búsqueda de productos por nombre.
+- Libros de órdenes de compra y venta de una región, con cantidad, precio y estación.
+- Fechas y estado de actualización de cada región.
+- Paginación del catálogo.
+
+Endpoints:
+
+```
+GET /api/catalog/status
+GET /api/items/search?q=Rifter
+GET /api/market/categories
+GET /api/market/categories?parentId=6
+GET /api/market/catalog?q=Rifter&limit=40
+GET /api/market/catalog?groupId=6
+GET /api/market/orders/local?typeId=587&regionId=10000002
+GET /api/sync/regions
+```
+
+Los datos de mercado se consultan **desde PostgreSQL**. La API puede resolver nombres de estaciones NPC mediante el endpoint de nombres de ESI y guardarlos en caché persistente.
+
+## Fase 3 — Motor automático de oportunidades (implementación inicial)
+
+La pantalla «Buscar ganancias» consulta `market_order_summary` para elegir hasta 80 artículos cuyo precio y volumen permitan una operación potencialmente rentable **dentro del capital y capacidad de carga**. Para cada candidato, recupera del PostgreSQL las órdenes reales y evalúa cantidades, profundidad, impuestos, transporte configurado, rutas y seguridad high-sec. Las ventas inmediatas se comparan con las **órdenes de compra existentes** en la ubicación destino.
+
+- Capital por defecto: **1.000.000 ISK**.
+- «Solo ganancias» activado.
+- Margen mínimo inicial: **5 %** (editable en opciones avanzadas).
+- Costes de transporte opcionales; en cero **no están incluidos**.
+- High-sec sigue siendo un filtro obligatorio de las rutas en este modo.
+- La búsqueda de ganancias es **una preselección de candidatos**, no una garantía de ganancia ni de que se revisaron todas las combinaciones de estaciones del universo.
+- El modo «global parcial» sigue comparando los cinco principales mercados. Las seis regiones secundarias se seleccionan como destinos específicos.
+
+Ejemplo:
+
+```bash
+curl 'http://localhost:3001/api/explorer?mode=hub&origin=jita&capital=1000000&capacity=5000&destinations=amarr,dodixie,rens,hek&includeLosses=false&minMargin=5'
+```
+
+## Precauciones y limitaciones conocidas
+
+1. La fecha de una orden indica cuándo la observó el worker, no garantiza que continúe disponible en el juego.
+2. ESI no incluye estructuras privadas sin autorización.
+3. Las órdenes regionales pueden cambiar durante una descarga; los lotes se publican atómicamente, pero ESI no ofrece una instantánea global de todos los mercados al mismo instante.
+4. La búsqueda automática usa un conjunto limitado de candidatos para evitar miles de comprobaciones de ruta por consulta. No promete encontrar el óptimo matemático global.
+5. El historial por tipo está disponible a través de la ruta heredada `/api/history`; todavía **no se sincroniza íntegramente en el worker**.
+6. No incluye autenticación EVE SSO ni búsquedas entre estructuras privadas.
+7. No usar más de una instancia del worker con la misma base de datos hasta implementar control de liderazgo.
+
+## Validación
+
+```bash
+npm ci
+npm run typecheck
+npm run build
+docker compose config
+docker compose up -d --build --force-recreate
+docker compose ps
+docker compose logs --tail=100 api worker
+```
+
+También existe `.github/workflows/validate.yml` para ejecutar compilación y comprobación de tipos en GitHub Actions.
+
+## Fuentes oficiales
+
+- ESI: https://developers.eveonline.com/docs/services/esi/
+- Caché y límites de órdenes: https://developers.eveonline.com/blog/market-orders-rate-limit-rolls-out-on-february-24-2026
+- SDE: https://developers.eveonline.com/docs/services/static-data/
