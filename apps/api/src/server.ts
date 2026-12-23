@@ -89,10 +89,26 @@ async function explorerTypes(originRegionId=10000002,originStationId=jitaStation
 }
 async function publicStationName(locationId: number | null) {
   if (!locationId || locationId >= 1_000_000_000) return null;
-  try { return await cached(`station:${locationId}`, () => staticStationName(locationId), 86_400_000); } catch { return null; }
+  return cached(`station:${locationId}`,async()=>{
+    const found=await query<{name:string}>('SELECT name FROM market_location_names WHERE location_id=$1',[locationId]);
+    if(found.rows[0])return found.rows[0].name;
+    try{
+      const name=await staticStationName(locationId);
+      if(name)await query('INSERT INTO market_location_names(location_id,name) VALUES($1,$2) ON CONFLICT(location_id) DO NOTHING',[locationId,name]);
+      return name;
+    }catch{return null}
+  },86_400_000);
 }
 async function typeVolume(typeId: number) {
-  try { return Number((await cached(`type:${typeId}`, () => staticType(typeId), 86_400_000)).volume ?? 0); } catch { return 0; }
+  return cached(`volume:${typeId}`,async()=>{
+    const found=await query<{volume:number|null}>('SELECT volume_m3 AS volume FROM item_types WHERE type_id=$1',[typeId]);
+    if(found.rows[0]?.volume&&Number(found.rows[0].volume)>0)return Number(found.rows[0].volume);
+    try{
+      const info=await staticType(typeId);
+      if(info.volume>0)await query('UPDATE item_types SET volume_m3=$2 WHERE type_id=$1',[typeId,info.volume]);
+      return info.volume;
+    }catch{return 0}
+  },86_400_000);
 }
 async function routeJumps(destinationSystemId: number) {
   if (destinationSystemId === jitaSystemId) return 0;
