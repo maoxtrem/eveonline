@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { pool, query } from './db.js';
 import { ensureSchema, MARKET_REGIONS } from './schema.js';
-import { catalogStatus, startCatalogSync } from './catalog.js';
+import { startCatalogSync } from './catalog.js';
 
 const BASE=process.env.ESI_BASE_URL??'https://esi.evetech.net/latest';
 const COMPAT=process.env.ESI_COMPATIBILITY_DATE??'2025-12-16';
@@ -122,8 +122,7 @@ async function main(){
     if(Date.now()-lastCatalogCheck>24*60*60_000){
       lastCatalogCheck=Date.now();
       try{
-        const count=await query<{count:string}>('SELECT count(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');
-        if(Number(count.rows[0]?.count??0)<1000||catalogStatus().state==='idle')startCatalogSync();
+        startCatalogSync();
       }catch(err){console.error('Catalog sync startup:',err)}
     }
     const next=await query<{region_id:number}>(`SELECT region_id FROM market_region_sync
