@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Folder, RefreshCw, Search } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import { ChevronDown, ChevronRight, Folder, RefreshCw, Search } from 'lucide-react';
 import './market-browser.css';
 
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001';
@@ -12,7 +13,6 @@ async function json<T>(url:string):Promise<T>{const r=await fetch(url);if(!r.ok)
 export default function MarketBrowser(){
  const [categories,setCategories]=useState<Category[]>([]);
  const [parent,setParent]=useState<number|null>(null);
- const [path,setPath]=useState<Array<{id:number|null;name:string}>>([{id:null,name:'Todas las categorías'}]);
  const [items,setItems]=useState<Item[]>([]);
  const [term,setTerm]=useState('');
  const [region,setRegion]=useState(10000002);
@@ -30,9 +30,9 @@ export default function MarketBrowser(){
  },[]);
  useEffect(()=>{
   let valid=true;
-  void json<{categories:Category[]}>(`${API}/api/market/categories${parent==null?'':`?parentId=${parent}`}`).then(r=>{if(valid)setCategories(r.categories)}).catch(()=>{if(valid)setCategories([])});
+  void json<{categories:Category[]}>(`${API}/api/market/categories`).then(r=>{if(valid)setCategories(r.categories)}).catch(()=>{if(valid)setCategories([])});
   return()=>{valid=false};
- },[parent]);
+ },[]);
  useEffect(()=>{
   let valid=true;setLoading(true);setError('');
   const params=new URLSearchParams({limit:'40',offset:String(offset)});
@@ -48,32 +48,32 @@ export default function MarketBrowser(){
     .then(d=>{if(valid)setBooks(d)}).catch(e=>{if(valid)setError(String(e))});
   return()=>{valid=false};
  },[selected,region]);
- const choose=(cat:Category)=>{setParent(cat.groupId);setPath(p=>[...p,{id:cat.groupId,name:cat.name}]);setOffset(0);setSelected(null);setTerm('')};
- const back=()=>{if(path.length<2)return;setPath(p=>p.slice(0,-1));setParent(path[path.length-2].id);setOffset(0);setSelected(null)};
+ const pickItem=(item:Item)=>{setSelected(item)};
  const current=regions.find(r=>r.regionId===region);
  const formatAge=(date:string|null|undefined)=>date?new Date(date).toLocaleString('es-CO'):'Todavía sin sincronizar';
  return <div className="market-browser">
   <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Búsqueda manual por categorías: primero revisa dónde comprar y después dónde vender. Los datos vienen de PostgreSQL.</p></div></div>
   <div className="market-browser-toolbar">
-   <label><Search size={16}/><input placeholder="Buscar naves, módulos, minerales..." value={term} onChange={e=>{setTerm(e.target.value);setOffset(0)}}/></label>
-   <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label>
-   <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
+    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label>
+    <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
   </div>
   <p className="market-browser-date">Última sincronización: {formatAge(current?.lastSuccessAt)}. {current?.ordersCount??0} órdenes · {current?.pagesDone??0}/{current?.pageCount??0} páginas. {current?.error&&<span>Último error: {current.error}</span>}</p>
   <div className="market-browser-panels">
     <aside className="mb-categories">
-      <button className="mb-back" disabled={path.length<2} onClick={back}><ArrowLeft size={14}/> {path.at(-1)?.name??'Categorías'}</button>
-      {categories.length===0&&<small>Sin subcategorías. Selecciona un producto de la lista.</small>}
-      {categories.map(c=><button key={c.groupId} onClick={()=>choose(c)}><Folder size={14}/><span>{c.name}</span><small>{c.directItems||''}</small></button>)}
+      <div className="mb-aside-heading">CATÁLOGO DE EVE</div>
+      <label className="mb-aside-search"><Search size={14}/><input placeholder="Buscar producto..." value={term} onChange={e=>{setTerm(e.target.value);setOffset(0);setParent(null)}}/></label>
+      {term.trim().length>0
+        ? <div className="mb-tree-search">
+          <span className="mb-tree-label">RESULTADOS</span>
+          {loading?<p>Buscando artículos…</p>:items.map(item=><button key={item.typeId} className={selected?.typeId===item.typeId?'mb-selected-item':''} onClick={()=>pickItem(item)}><img src={`https://images.evetech.net/types/${item.typeId}/icon?size=32`} alt=""/><span>{item.name}</span></button>)}
+          {!loading&&!items.length&&<p>Sin resultados.</p>}
+          <div className="mb-pagination"><button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-40))}>Anterior</button><small>{offset+1}–{offset+items.length}</small><button disabled={items.length<40} onClick={()=>setOffset(offset+40)}>Siguiente</button></div>
+        </div>
+        : <div className="mb-tree" role="tree" aria-label="Categorías de productos de EVE">
+          {categories.map(c=><CategoryNode key={c.groupId} category={c} level={0} selectedId={selected?.typeId??null} onPick={pickItem}/>)}
+          {!categories.length&&<p>Esperando categorías del SDE…</p>}
+        </div>}
     </aside>
-    <section className="mb-products">
-      <h2>{term?'Resultados de búsqueda':path.at(-1)?.name}</h2>
-      {loading?<p>Buscando productos…</p>:items.map(item=><button key={item.typeId} className={selected?.typeId===item.typeId?'mb-current':''} onClick={()=>setSelected(item)}>
-        <img alt="" src={`https://images.evetech.net/types/${item.typeId}/icon?size=32`}/><span>{item.name}<small>#{item.typeId} · {item.volumeM3==null?'Volumen no disponible':`${number(item.volumeM3)} m³`}</small></span>
-      </button>)}
-      {!loading&&!items.length&&<p>No hay artículos con esos criterios.</p>}
-      <div className="mb-pagination"><button disabled={!offset} onClick={()=>setOffset(Math.max(0,offset-40))}>Anterior</button><span>{offset+1}–{offset+items.length}</span><button disabled={items.length<40} onClick={()=>setOffset(offset+40)}>Siguiente</button></div>
-    </section>
     <section className="mb-orderbook">
       {error&&<p className="mb-error">{error}</p>}
       {!selected?<div className="mb-placeholder">Selecciona un artículo para consultar sus órdenes en la región elegida.</div>:<>
@@ -89,6 +89,39 @@ export default function MarketBrowser(){
   <div className="mb-sync-panel"><h2><RefreshCw size={17}/> Sincronización regional</h2><div>{regions.map(r=><div key={r.regionId} className="mb-sync-row"><span>{r.name}</span><strong className={r.lastSuccessAt?'mb-ready':'mb-wait'}>{r.status==='running'?`Descargando ${r.pagesDone}/${r.pageCount}`:r.lastSuccessAt?'Último lote disponible':'Pendiente'}</strong><small>{formatAge(r.lastSuccessAt)}</small></div>)}</div></div>
  </div>;
 }
+function CategoryNode({category,level,selectedId,onPick}:{category:Category;level:number;selectedId:number|null;onPick:(item:Item)=>void}){
+ const [open,setOpen]=useState(false);
+ const [children,setChildren]=useState<Category[]|null>(null);
+ const [products,setProducts]=useState<Item[]>([]);
+ const [offset,setOffset]=useState(0);
+ const [busy,setBusy]=useState(false);
+ const [failure,setFailure]=useState(false);
+ useEffect(()=>{
+  if(!open)return;
+  let alive=true;
+  setBusy(true);setFailure(false);
+  Promise.all([
+   json<{categories:Category[]}>(`${API}/api/market/categories?parentId=${category.groupId}`),
+   json<{items:Item[]}>(`${API}/api/market/catalog?groupId=${category.groupId}&limit=100&offset=${offset}`)
+  ]).then(([c,i])=>{if(alive){setChildren(c.categories);setProducts(i.items)}}).catch(()=>{if(alive)setFailure(true)}).finally(()=>{if(alive)setBusy(false)});
+  return()=>{alive=false};
+ },[open,category.groupId,offset]);
+ return <div className="mb-tree-node" role="treeitem" aria-expanded={open} style={{'--tree-depth':level} as CSSProperties}>
+  <button className="mb-tree-category" onClick={()=>setOpen(v=>!v)} aria-label={`${open?'Contraer':'Expandir'} ${category.name}`}>
+    {open?<ChevronDown size={13}/>:<ChevronRight size={13}/>}<Folder size={14}/><span>{category.name}</span>
+    {category.directItems>0&&<small>{category.directItems}</small>}
+  </button>
+  {open&&<div className="mb-tree-children" role="group">
+    {busy&&<p>Abriendo…</p>}
+    {failure&&<p>No se pudieron cargar los artículos.</p>}
+    {children?.map(c=><CategoryNode key={c.groupId} category={c} level={level+1} selectedId={selectedId} onPick={onPick}/>)}
+    {products.map(item=><button className={`mb-tree-product ${selectedId===item.typeId?'mb-selected-item':''}`} key={item.typeId} onClick={()=>onPick(item)}><img src={`https://images.evetech.net/types/${item.typeId}/icon?size=32`} alt=""/><span>{item.name}</span></button>)}
+    {products.length===100&&<button className="mb-tree-more" onClick={()=>setOffset(v=>v+100)}>Ver más productos</button>}
+    {!busy&&!failure&&children?.length===0&&products.length===0&&<small className="mb-tree-empty">Sin artículos catalogados</small>}
+  </div>}
+ </div>;
+}
+
 function OrderBook({title,orders,kind}:{title:string;orders:Order[];kind:'buy'|'sell'}){
  return <div className="mb-book"><h3 className={kind==='buy'?'mb-buy':'mb-sell'}>{title} ({orders.length})</h3>
    <div className="mb-book-head"><span>Precio ISK</span><span>Cantidad</span><span>Estación</span></div>
