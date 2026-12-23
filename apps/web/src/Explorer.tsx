@@ -18,7 +18,7 @@ export default function Explorer(){
      const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,strategy,destinations:destination==='all'?'amarr,dodixie,rens,hek':destination,includeLosses:'true',transportPerJump,scanId});
      timer=setInterval(()=>{void poll()},1200);
      const r=await fetch(`${API}/api/explorer?${p}`);
-     if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string')message+=`: ${body.message}`}catch{}throw Error(message)}
+     if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string'){if(body.message.includes('Invalid enum value')&&body.message.includes('hub'))message='El backend está ejecutando una versión antigua que no admite el origen hub. Actualiza main y recrea el contenedor API con docker compose up -d --force-recreate api';else message+=`: ${body.message}`}}catch{}throw Error(message)}
      const next=await r.json();
      setData(next);setSelected(next.opportunities?.[0]??null);
      await poll();
