@@ -15,7 +15,7 @@ export default function MarketBrowser(){
  const [parent,setParent]=useState<number|null>(null);
  const [items,setItems]=useState<Item[]>([]);
  const [term,setTerm]=useState('');
- const [region,setRegion]=useState(10000002);
+ const [region,setRegion]=useState(0);
  const [regions,setRegions]=useState<Region[]>([]);
  const [selected,setSelected]=useState<Item|null>(null); const [detail,setDetail]=useState<any>(null); const [highSecOnly,setHighSecOnly]=useState(false);
  const [books,setBooks]=useState<{buys:Order[];sells:Order[];sync:Region|null}|null>(null);
@@ -50,14 +50,15 @@ export default function MarketBrowser(){
  },[selected,region,highSecOnly]);
  const pickItem=(item:Item)=>{setSelected(item)};
  const current=regions.find(r=>r.regionId===region);
+ const synced=regions.filter(r=>r.lastSuccessAt);
  const formatAge=(date:string|null|undefined)=>date?new Date(date).toLocaleString('es-CO'):'Todavía sin sincronizar';
  return <div className="market-browser">
   <div className="market-browser-header"><div><p className="eyebrow">MERCADO / DATOS ALMACENADOS</p><h1>Explorar mercado EVE</h1><p>Búsqueda manual por categorías: primero revisa dónde comprar y después dónde vender. Los datos vienen de PostgreSQL.</p></div></div>
   <div className="market-browser-toolbar">
-    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label><label className="mb-highsec"><input type="checkbox" checked={highSecOnly} onChange={e=>setHighSecOnly(e.target.checked)}/><ShieldCheck size={14}/> High-sec only</label>
-    <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
+    <label>Mercado <select value={region} onChange={e=>setRegion(Number(e.target.value))}><option value={0}>Todas las regiones sincronizadas</option>{regions.map(r=><option key={r.regionId} value={r.regionId}>{r.name}</option>)}</select></label><label className="mb-highsec"><input type="checkbox" checked={highSecOnly} onChange={e=>setHighSecOnly(e.target.checked)}/><ShieldCheck size={14}/> High-sec only</label>
+    <span className={current?.lastSuccessAt?'mb-ready':'mb-wait'}>{region===0?`${synced.length} regiones disponibles`:current?.status==='running'?'Sincronizando...':current?.lastSuccessAt?'Datos almacenados':'Sin datos aún'}</span>
   </div>
-  <p className="market-browser-date">Última sincronización: {formatAge(current?.lastSuccessAt)}. {current?.ordersCount??0} órdenes · {current?.pagesDone??0}/{current?.pageCount??0} páginas. {current?.error&&<span>Último error: {current.error}</span>}</p>
+  <p className="market-browser-date">{region===0?`Comparando las ${synced.length} regiones que ya tienen datos sincronizados. Se muestran las mejores órdenes de cada lado en todos esos mercados.`:`Última sincronización: ${formatAge(current?.lastSuccessAt)}. ${current?.ordersCount??0} órdenes · ${current?.pagesDone??0}/${current?.pageCount??0} páginas.`} {current?.error&&<span>Último error: {current.error}</span>}</p>
   <div className="market-browser-panels">
     <aside className="mb-categories">
       <div className="mb-aside-heading">CATÁLOGO DE EVE</div>
@@ -76,13 +77,13 @@ export default function MarketBrowser(){
     </aside>
     <section className="mb-orderbook">
       {error&&<p className="mb-error">{error}</p>}
-      {!selected?<div className="mb-placeholder">Selecciona un artículo para consultar sus órdenes en la región elegida.</div>:<>
-        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>{detail?.breadcrumb?.map((x:any)=>x.name).join(' / ')||'ARTÍCULO SELECCIONADO'}</small><h2>{detail?.name??selected.name}</h2><span>{detail?.marketGroup??current?.name??'Región'} · {detail?.volumeM3??selected.volumeM3??'—'} m³ · órdenes públicas</span></div></div>
+      {!selected?<div className="mb-placeholder">Selecciona un artículo para ver vendedores y compradores de todas las regiones sincronizadas.</div>:<>
+        <div className="mb-selected"><img alt="" src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`}/><div><small>{detail?.breadcrumb?.map((x:any)=>x.name).join(' / ')||'ARTÍCULO SELECCIONADO'}</small><h2>{detail?.name??selected.name}</h2><span>{region===0?'Todas las regiones sincronizadas':current?.name??'Región'} · {detail?.volumeM3??selected.volumeM3??'—'} m³ · órdenes públicas</span></div></div>
         {!books?<p>Cargando órdenes almacenadas…</p>:<div className="mb-book-columns">
           <OrderBook title="Vendedores · dónde comprar" orders={books.sells} kind="sell"/>
           <OrderBook title="Compradores · dónde vender" orders={books.buys} kind="buy"/>
         </div>}
-        <p className="mb-note">Órdenes públicas del último lote completo sincronizado. Los precios pueden cambiar antes de operar. Las estructuras privadas no están incluidas.</p>
+        <p className="mb-note">Se muestran hasta 200 órdenes de menor precio de venta y 200 de mayor precio de compra, entre las regiones sincronizadas. Los precios pueden cambiar antes de operar. Las estructuras privadas no están incluidas.</p>
       </>}
     </section>
   </div>
