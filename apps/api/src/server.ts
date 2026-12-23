@@ -39,6 +39,15 @@ const tradeHubs: Record<string, {stationId:number;regionId:number;systemId:numbe
   rens:{stationId:60004588,regionId:10000030,systemId:30002510,name:'Rens'},
   hek:{stationId:60005686,regionId:10000042,systemId:30002053,name:'Hek'}
 };
+const extendedMarketRegions = [
+ {regionId:10000016,name:'Lonetrek',systemId:0,security:'mixed'},
+ {regionId:10000033,name:'The Citadel',systemId:0,security:'mixed'},
+ {regionId:10000064,name:'Essence',systemId:0,security:'mixed'},
+ {regionId:10000068,name:'Verge Vendor',systemId:0,security:'mixed'},
+ {regionId:10000037,name:'Everyshore',systemId:0,security:'mixed'},
+ {regionId:10000020,name:'Tash-Murkon',systemId:0,security:'mixed'}
+];
+const explorerDestinations=[...destinationConfig,...extendedMarketRegions];
 const jitaStationId = 60003760;
 const jitaSystemId = 30000142;
 async function ensureCommonTypes() {
@@ -271,7 +280,7 @@ app.get('/api/explorer', async (req) => {
   if(explorerScans.size>50){for(const [id,v] of explorerScans){if(Date.now()-Date.parse(v.updatedAt)>3_600_000)explorerScans.delete(id)}}
   explorerScans.set(scanId,{state:'running',stage:'Preparando catálogo de EVE',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),fetchedBooks:0,analyzedPairs:0,found:0,itemsPlanned:0});
   try{
-  const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const originHub=tradeHubs[params.mode==='jita'?'jita':params.origin];const regions=destinationConfig.filter(d=>requested.has(d.name.toLowerCase())&&d.name.toLowerCase()!==originHub.name.toLowerCase());const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await explorerTypes(originHub.regionId,originHub.stationId);updateScan(scanId,{stage:'Consultando órdenes de mercado',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
+  const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const originHub=tradeHubs[params.mode==='jita'?'jita':params.origin];const regions=explorerDestinations.filter(d=>requested.has(d.name.toLowerCase())&&d.name.toLowerCase()!==originHub.name.toLowerCase());const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await explorerTypes(originHub.regionId,originHub.stationId);updateScan(scanId,{stage:'Consultando órdenes de mercado',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{const key=`${regionId}:${typeId}`;if(!orderCache.has(key)){const orders=await cached(`orders:${regionId}:${typeId}`,async()=>(await fetchOrders(regionId,typeId)).data);orderCache.set(key,orders);updateScan(scanId,{fetchedBooks:orderCache.size,stage:`Órdenes cargadas: ${orderCache.size} conjuntos · analizando ubicaciones`})}return orderCache.get(key)!};
   const locations=(orders:any[],buy:boolean)=>{const grouped=new Map<number,any[]>();for(const o of orders.filter(x=>Boolean(x.is_buy_order)===buy)){const id=Number(o.location_id);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id)!.push(o)}return [...grouped.entries()]};
   const addCandidate=async(type:any,sourceRegion:any,targetRegion:any,sourceOrders:any[],targetOrders:any,sourceLocation:number,targetLocation:number,sourceSystem:number,targetSystem:number)=>{
