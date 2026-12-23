@@ -30,6 +30,24 @@ services:
     depends_on:
       database: { condition: service_healthy }
 
+  worker:
+    image: node:24-alpine
+    working_dir: /app
+    restart: unless-stopped
+    command: sh -c "npm install && npm run worker --workspace apps/api"
+    environment:
+      DATABASE_URL: postgres://eve:eve@database:5432/eve_market
+      ESI_BASE_URL: https://esi.evetech.net/latest
+      ESI_COMPATIBILITY_DATE: "2025-12-16"
+      ESI_USER_AGENT: "EVE-Market-Intelligence/1.0 (regional worker)"
+      MARKET_SYNC_INTERVAL_MS: "600000"
+      MARKET_SECONDARY_INTERVAL_MS: "1800000"
+    volumes:
+      - .:/app
+      - worker_node_modules:/app/node_modules
+    depends_on:
+      database: { condition: service_healthy }
+
   web:
     image: node:24-alpine
     working_dir: /app
@@ -46,3 +64,4 @@ volumes:
   postgres_data:
   api_node_modules:
   web_node_modules:
+  worker_node_modules:
