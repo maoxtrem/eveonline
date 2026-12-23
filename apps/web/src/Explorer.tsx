@@ -7,9 +7,10 @@ export default function Explorer(){
  useEffect(()=>{
    const controller=new AbortController();
    if(itemQuery.trim().length<2){setItemMatches([]);return()=>controller.abort()}
+   if(selectedType&&itemQuery===selectedType.name){setItemMatches([]);return()=>controller.abort()}
    const timer=setTimeout(()=>{fetch(`${API}/api/items/search?q=${encodeURIComponent(itemQuery.trim())}`,{signal:controller.signal}).then(r=>r.ok?r.json():[]).then(v=>setItemMatches(Array.isArray(v)?v:[])).catch(()=>{})},350);
    return()=>{clearTimeout(timer);controller.abort()}
- },[itemQuery]);
+ },[itemQuery,selectedType]);
  useEffect(()=>{
    const refresh=()=>fetch(`${API}/api/catalog/status`).then(r=>r.ok?r.json():null).then(setCatalog).catch(()=>{});
    void refresh();const timer=setInterval(()=>void refresh(),8000);
