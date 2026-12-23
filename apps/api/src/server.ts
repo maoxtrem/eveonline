@@ -6,22 +6,13 @@ import { query } from './db.js';
 import { esi, fetchOrders } from './esi.js';
 import { catalogStatus, startCatalogSync } from './catalog.js';
 import { staticType, staticSystem, staticStationName } from './static.js';
+import { ensureSchema } from './schema.js';
 import type { SearchResult } from '@eve-market/shared';
 
 const app = Fastify({ logger: true });
 await app.register(cors, { origin: process.env.WEB_ORIGIN ?? 'http://localhost:3000' });
 await app.register(sensible);
 const regions = [{ id: 10000002, name: 'The Forge', regionId: 10000002 }, { id: 10000043, name: 'Domain', regionId: 10000043 }];
-async function ensureSchema() {
-  await query(`CREATE TABLE IF NOT EXISTS item_types (type_id INTEGER PRIMARY KEY, name TEXT NOT NULL, group_id INTEGER, market_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
-  CREATE TABLE IF NOT EXISTS market_regions (region_id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL);
-  CREATE TABLE IF NOT EXISTS market_orders (order_id BIGINT PRIMARY KEY, type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), system_id INTEGER, location_id BIGINT, is_buy_order BOOLEAN NOT NULL, price NUMERIC NOT NULL, volume_remain BIGINT NOT NULL, issued TIMESTAMPTZ NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now());
-  CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
-  CREATE TABLE IF NOT EXISTS market_history (type_id INTEGER NOT NULL REFERENCES item_types(type_id), region_id INTEGER NOT NULL REFERENCES market_regions(region_id), date DATE NOT NULL, average NUMERIC NOT NULL, highest NUMERIC NOT NULL, lowest NUMERIC NOT NULL, volume BIGINT NOT NULL, order_count INTEGER NOT NULL, fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY(type_id, region_id, date));
-  CREATE INDEX IF NOT EXISTS market_history_lookup ON market_history(type_id, region_id, date DESC);
-  CREATE TABLE IF NOT EXISTS sync_status (type_id INTEGER NOT NULL, region_id INTEGER NOT NULL, endpoint TEXT NOT NULL, status TEXT NOT NULL, last_synced_at TIMESTAMPTZ, expires_at TIMESTAMPTZ, error TEXT, PRIMARY KEY(type_id, region_id, endpoint));
-  INSERT INTO market_regions(region_id,name,slug) VALUES (10000002,'The Forge','the-forge'),(10000043,'Domain','domain') ON CONFLICT DO NOTHING;`);
-}
 const cache = new Map<string, { expires: number; value: any }>();
 const cached = async <T>(key: string, fn: () => Promise<T>, ttl = 300_000) => { const hit = cache.get(key); if (hit && hit.expires > Date.now()) return hit.value as T; const value = await fn(); cache.set(key, { value, expires: Date.now() + ttl }); return value; };
 const commonTypeIds = [34,35,36,37,38,39,40,11399,1663,16274,2018,3068,3586,4051,4247,6037,6271,638,17738];
@@ -235,6 +226,49 @@ app.get('/api/esi/status',async ()=>{
   }catch(e){return {state:'error',checkedAt:new Date().toISOString(),message:e instanceof Error?e.message:'No se puede contactar ESI'}}
 });
 
+app.get('/api/sync/regions',async()=>{
+ const result=await query<any>(`SELECT r.region_id AS "regionId",r.name,r.slug,
+   s.status,s.last_success_at AS "lastSuccessAt",s.started_at AS "startedAt",
+   s.next_sync_at AS "nextSyncAt",s.orders_count AS "ordersCount",
+   s.page_count AS "pageCount",s.pages_done AS "pagesDone",
+   s.last_error AS "error"
+   FROM market_regions r JOIN market_region_sync s USING(region_id)
+   ORDER BY CASE WHEN r.region_id=ANY($1::integer[]) THEN 0 ELSE 1 END,r.name`,
+   [[10000002,10000043,10000032,10000030,10000042]]);
+ return {regions:result.rows,generatedAt:new Date().toISOString()};
+});
+app.get('/api/market/categories',async(req)=>{
+ const {parentId}=z.object({parentId:z.coerce.number().int().optional()}).parse(req.query);
+ const result=await query<any>(`SELECT g.group_id AS "groupId",g.name,g.parent_group_id AS "parentGroupId",
+   (SELECT count(*)::integer FROM item_types t WHERE t.market_group_id=g.group_id) AS "directItems"
+   FROM market_groups g WHERE ($1::integer IS NULL AND g.parent_group_id IS NULL)
+   OR (g.parent_group_id=$1::integer)
+   ORDER BY g.name`,[parentId??null]);
+ return {categories:result.rows};
+});
+app.get('/api/market/catalog',async(req)=>{
+ const p=z.object({groupId:z.coerce.number().int().optional(),q:z.string().trim().max(100).optional(),
+   limit:z.coerce.number().int().min(1).max(100).default(40),offset:z.coerce.number().int().min(0).default(0)}).parse(req.query);
+ const result=await query<any>(`SELECT type_id AS "typeId",name,market_group_id AS "marketGroupId",volume_m3 AS "volumeM3"
+   FROM item_types WHERE ($1::integer IS NULL OR market_group_id=$1)
+   AND ($2::text IS NULL OR name ILIKE '%'||$2||'%')
+   ORDER BY name LIMIT $3 OFFSET $4`,[p.groupId??null,p.q??null,p.limit,p.offset]);
+ return {items:result.rows,limit:p.limit,offset:p.offset};
+});
+app.get('/api/market/orders/local',async(req)=>{
+ const p=z.object({typeId:z.coerce.number().int().positive(),regionId:z.coerce.number().int().positive(),
+   limit:z.coerce.number().int().min(1).max(100).default(30)}).parse(req.query);
+ const [orders,sync]=await Promise.all([
+  query<any>(`SELECT order_id AS "orderId",location_id AS "locationId",system_id AS "systemId",
+    is_buy_order AS "isBuyOrder",price::float8 AS price,
+    volume_remain::float8 AS "volumeRemain",issued
+    FROM market_orders WHERE region_id=$1 AND type_id=$2
+    ORDER BY is_buy_order DESC,CASE WHEN is_buy_order THEN -price ELSE price END
+    LIMIT $3`,[p.regionId,p.typeId,p.limit]),
+  query<any>('SELECT status,last_success_at AS "lastSuccessAt",orders_count AS "ordersCount" FROM market_region_sync WHERE region_id=$1',[p.regionId])
+ ]);
+ return {orders:orders.rows,sync:sync.rows[0]??null};
+});
 app.get('/api/catalog/status',async()=>{const counts=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');return {...catalogStatus(),catalogSize:Number(counts.rows[0]?.count??0)};});
 app.post('/api/catalog/sync',async()=>startCatalogSync());
 app.get('/api/regions', async () => regions);
@@ -281,7 +315,17 @@ app.get('/api/explorer', async (req) => {
   explorerScans.set(scanId,{state:'running',stage:'Preparando catálogo de EVE',startedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),fetchedBooks:0,analyzedPairs:0,found:0,itemsPlanned:0});
   try{
   const requested=new Set(params.destinations.split(',').map(x=>x.trim().toLowerCase()));const originHub=tradeHubs[params.mode==='jita'?'jita':params.origin];const regions=explorerDestinations.filter(d=>requested.has(d.name.toLowerCase())&&d.name.toLowerCase()!==originHub.name.toLowerCase());const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await explorerTypes(originHub.regionId,originHub.stationId);updateScan(scanId,{stage:'Consultando órdenes de mercado',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
-  const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{const key=`${regionId}:${typeId}`;if(!orderCache.has(key)){const orders=await cached(`orders:${regionId}:${typeId}`,async()=>(await fetchOrders(regionId,typeId)).data);orderCache.set(key,orders);updateScan(scanId,{fetchedBooks:orderCache.size,stage:`Órdenes cargadas: ${orderCache.size} conjuntos · analizando ubicaciones`})}return orderCache.get(key)!};
+  const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
+    const key=`${regionId}:${typeId}`;
+    if(!orderCache.has(key)){
+      const result=await query<any>(`SELECT order_id,type_id,system_id,location_id,is_buy_order,
+        price::float8 AS price,volume_remain::float8 AS volume_remain,issued
+        FROM market_orders WHERE region_id=$1 AND type_id=$2`,[regionId,typeId]);
+      orderCache.set(key,result.rows);
+      updateScan(scanId,{fetchedBooks:orderCache.size,stage:`Consultados ${orderCache.size} libros de órdenes en PostgreSQL`});
+    }
+    return orderCache.get(key)!;
+  };
   const locations=(orders:any[],buy:boolean)=>{const grouped=new Map<number,any[]>();for(const o of orders.filter(x=>Boolean(x.is_buy_order)===buy)){const id=Number(o.location_id);if(!grouped.has(id))grouped.set(id,[]);grouped.get(id)!.push(o)}return [...grouped.entries()]};
   const addCandidate=async(type:any,sourceRegion:any,targetRegion:any,sourceOrders:any[],targetOrders:any,sourceLocation:number,targetLocation:number,sourceSystem:number,targetSystem:number)=>{
     diagnostics.pairsAnalyzed++;if(diagnostics.pairsAnalyzed%4===0)updateScan(scanId,{analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,stage:'Evaluando precios y seguridad de rutas'});const route=await secureRouteBetween(sourceSystem,targetSystem);if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId)),capacity:params.capacity});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
@@ -322,4 +366,4 @@ app.get('/api/history', async (req) => {
 });
 app.get('/api/sync-status', async (req) => { const { typeId, regionId } = z.object({typeId:z.coerce.number(),regionId:z.coerce.number()}).parse(req.query); const r=await query('SELECT * FROM sync_status WHERE type_id=$1 AND region_id=$2',[typeId,regionId]); return r.rows; });
 
-ensureSchema().then(async()=>{const count=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');if(Number(count.rows[0]?.count??0)<1000)startCatalogSync();}).then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });
+ensureSchema().then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });
