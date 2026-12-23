@@ -51,3 +51,43 @@ curl 'http://localhost:3001/api/items/search?q=trit'
 ## Pendiente para una siguiente versión
 
 Resolver nombres públicos de estaciones/sistemas con caché de `universe`, registrar formalmente `sync_status` por endpoint, añadir migraciones numeradas, autenticación opcional, más regiones, pruebas automatizadas y un worker programado. El MVP deja visibles estados vacíos/error cuando ESI o PostgreSQL no están disponibles.
+
+## Catálogo SDE y búsqueda de mercados (v0.5)
+
+La interfaz principal incluye búsqueda directa por nombre de objeto. La lista de objetos
+comercializables se importa en segundo plano desde el SDE oficial de CCP, a PostgreSQL.
+La sincronización comienza si hay menos de 1.000 objetos indexados y también puede
+iniciarse manualmente pulsando **Actualizar catálogo**.
+
+- `GET /api/catalog/status`: progreso y artículos importados.
+- `POST /api/catalog/sync`: iniciar importación sin bloquear la API.
+- `GET /api/items/search?q=Rifter`: buscar en el catálogo local.
+- `GET /api/explorer?itemId=587&mode=hub&origin=jita&destinations=amarr&capital=1000000&capacity=5000`: comparar un objeto específico.
+
+Datos estáticos (nombres de objetos, volumen, nombres/seguridad de sistemas) provienen
+de `sde.evetech.net`; las órdenes y rutas en vivo provienen de ESI.
+
+Hay cinco centros comerciales como origen y once regiones de destino seleccionables:
+Amarr, Dodixie, Rens, Hek, más Lonetrek, The Citadel, Essence, Verge Vendor,
+Everyshore y Tash-Murkon (Jita sigue disponible como origen). El botón de búsqueda
+automática por defecto compara los cuatro mercados principales distintos del origen.
+Las seis regiones adicionales se consultan **individualmente desde el selector**.
+El modo global automático sigue siendo parcial: compara cinco regiones, no todo New Eden.
+
+No se descargan todas las órdenes de todos los objetos y todas las regiones cada vez:
+una búsqueda automática analiza una muestra acotada; la selección de un objeto
+permite analizar específicamente ese tipo. El resultado muestra la cantidad de
+artículos y pares efectivamente comparados. La ausencia de oportunidades puede
+indicar cobertura insuficiente; no implica que no existan operaciones rentables.
+
+Para verificar la sincronización:
+
+```bash
+curl http://localhost:3001/api/catalog/status
+curl -X POST http://localhost:3001/api/catalog/sync
+```
+
+Si la sincronización SDE falla, la API reportará `state:error` y el motivo en el
+panel del catálogo. Las estructuras privadas que requieren autorización no se
+incluyen en los resultados públicos. Los cálculos de beneficios siguen siendo
+estimaciones basadas en órdenes que pueden cambiar.
