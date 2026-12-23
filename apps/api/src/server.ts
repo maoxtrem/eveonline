@@ -300,16 +300,18 @@ app.get('/api/market/catalog',async(req)=>{
 });
 app.get('/api/market/orders/local',async(req)=>{
  const p=z.object({typeId:z.coerce.number().int().positive(),regionId:z.coerce.number().int().min(0).default(0),
-   limit:z.coerce.number().int().min(1).max(500).default(200),originSystemId:z.coerce.number().int().positive().default(jitaSystemId),highSecOnly:z.coerce.boolean().default(false)}).parse(req.query);
+   regionIds:z.string().regex(/^\d+(,\d+)*$/).max(180).optional(),limit:z.coerce.number().int().min(1).max(500).default(200),originSystemId:z.coerce.number().int().positive().default(jitaSystemId),highSecOnly:z.coerce.boolean().default(false)}).parse(req.query);
+ const chosenRegions=p.regionIds?p.regionIds.split(',').map(Number):p.regionId>0?[p.regionId]:null;
+ if(chosenRegions&&chosenRegions.some(id=>!Number.isSafeInteger(id)||id<=0))throw app.httpErrors.badRequest('Invalid region IDs');
  const [buys,sells,sync]=await Promise.all([
   query<any>(`SELECT o.order_id AS "orderId",o.location_id AS "locationId",o.system_id AS "systemId",o.region_id AS "regionId",r.name AS "regionName",
     o.is_buy_order AS "isBuyOrder",o.price::float8 AS price,o.volume_remain::float8 AS "volumeRemain",o.issued,o.duration,o.order_range AS range
-    FROM market_orders o JOIN market_regions r ON r.region_id=o.region_id JOIN market_region_sync st ON st.region_id=o.region_id AND st.last_success_at IS NOT NULL WHERE ($1=0 OR o.region_id=$1) AND o.type_id=$2 AND o.is_buy_order=true
-    ORDER BY o.price DESC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
+    FROM market_orders o JOIN market_regions r ON r.region_id=o.region_id JOIN market_region_sync st ON st.region_id=o.region_id AND st.last_success_at IS NOT NULL WHERE ($1::integer[] IS NULL OR o.region_id=ANY($1::integer[])) AND o.type_id=$2 AND o.is_buy_order=true
+    ORDER BY o.price DESC LIMIT $3`,[chosenRegions,p.typeId,p.limit]),
   query<any>(`SELECT o.order_id AS "orderId",o.location_id AS "locationId",o.system_id AS "systemId",o.region_id AS "regionId",r.name AS "regionName",
     o.is_buy_order AS "isBuyOrder",o.price::float8 AS price,o.volume_remain::float8 AS "volumeRemain",o.issued,o.duration,o.order_range AS range
-    FROM market_orders o JOIN market_regions r ON r.region_id=o.region_id JOIN market_region_sync st ON st.region_id=o.region_id AND st.last_success_at IS NOT NULL WHERE ($1=0 OR o.region_id=$1) AND o.type_id=$2 AND o.is_buy_order=false
-    ORDER BY o.price ASC LIMIT $3`,[p.regionId,p.typeId,p.limit]),
+    FROM market_orders o JOIN market_regions r ON r.region_id=o.region_id JOIN market_region_sync st ON st.region_id=o.region_id AND st.last_success_at IS NOT NULL WHERE ($1::integer[] IS NULL OR o.region_id=ANY($1::integer[])) AND o.type_id=$2 AND o.is_buy_order=false
+    ORDER BY o.price ASC LIMIT $3`,[chosenRegions,p.typeId,p.limit]),
   query<any>('SELECT status,last_success_at AS "lastSuccessAt",orders_count AS "ordersCount" FROM market_region_sync WHERE region_id=$1',[p.regionId])
  ]);
  const ids=[...new Set([...buys.rows,...sells.rows].map(o=>Number(o.locationId)).filter(id=>id>0&&id<1_000_000_000))];
@@ -334,7 +336,7 @@ app.get('/api/market/orders/local',async(req)=>{
  const allRows=[...buys.rows,...sells.rows];const systemIds=[...new Set(allRows.map(o=>Number(o.systemId)).filter(Boolean))];const systems=new Map<number,any>();await Promise.all(systemIds.map(async id=>{try{systems.set(id,await cached(`system:${id}`,()=>staticSystem(id),86_400_000))}catch{}}));
  
  const annotate=async(rows:any[])=>Promise.all(rows.map(async o=>{const system=systems.get(Number(o.systemId));const security=Number(system?.security_status??0);const route=p.regionId!==0&&system?await secureRouteBetween(p.originSystemId,Number(o.systemId)):null;const locationId=Number(o.locationId);const issued=new Date(o.issued);const expires=o.duration?new Date(issued.getTime()+Number(o.duration)*86_400_000).toISOString():null;return {...o,locationName:namesMap.get(locationId)??(locationId>=1_000_000_000?`Player structure ${locationId}`:`Location ${locationId}`),systemName:system?.name??`System ${o.systemId}`,regionName:o.regionName,security,securityClass:security>=.5?'high-sec':security>0?'low-sec':'null-sec',range:o.range??null,expiresAt:expires,jumps:route?.jumps??null,routeHighSec:route?.highSec??false}}));
- const [annotatedBuys,annotatedSells]=await Promise.all([annotate(buys.rows),annotate(sells.rows)]);return {buys:p.highSecOnly?annotatedBuys.filter(o=>o.security>=.5):annotatedBuys,sells:p.highSecOnly?annotatedSells.filter(o=>o.security>=.5):annotatedSells,sync:sync.rows[0]??null,generatedAt:new Date().toISOString(),scope:p.regionId===0?'all-synced-regions':'one-region',limitPerSide:p.limit};
+ const [annotatedBuys,annotatedSells]=await Promise.all([annotate(buys.rows),annotate(sells.rows)]);return {buys:p.highSecOnly?annotatedBuys.filter(o=>o.security>=.5):annotatedBuys,sells:p.highSecOnly?annotatedSells.filter(o=>o.security>=.5):annotatedSells,sync:sync.rows[0]??null,generatedAt:new Date().toISOString(),scope:chosenRegions===null?'all-synced-regions':chosenRegions.length===1?'one-region':'selected-regions',selectedRegionIds:chosenRegions,limitPerSide:p.limit};
 });
 
 app.get('/api/catalog/status',async()=>{const counts=await query<{count:string}>('SELECT COUNT(*)::text AS count FROM item_types WHERE market_group_id IS NOT NULL');return {...catalogStatus(),catalogSize:Number(counts.rows[0]?.count??0)};});
