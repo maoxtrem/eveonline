@@ -11,18 +11,46 @@ function normalize(record:any){
   const name=typeof raw==='string'?raw:(raw?.en??raw?.en_US??raw?.['en-us']??null);
   const groupId=Number(record.groupID??record.groupId??record.group_id);
   const marketId=Number(record.marketGroupID??record.marketGroupId??record.market_group_id);
+  const volume=Number(record.packagedVolume??record.volume??0);
   if(!Number.isSafeInteger(id)||id<=0||typeof name!=='string'||!name.trim()||!Number.isInteger(marketId)||marketId<=0)return null;
-  return {id,name:name.trim(),groupId:Number.isInteger(groupId)?groupId:null,marketId};
+  return {id,name:name.trim(),groupId:Number.isInteger(groupId)?groupId:null,marketId,volume:volume>0&&Number.isFinite(volume)?volume:null};
 }
 async function save(batch:ReturnType<typeof normalize>[]){
   const rows=batch.filter((r):r is NonNullable<typeof r>=>r!==null);
   if(!rows.length)return;
-  const ids=rows.map(x=>x.id),names=rows.map(x=>x.name),groups=rows.map(x=>x.groupId),markets=rows.map(x=>x.marketId);
-  await query(`INSERT INTO item_types(type_id,name,group_id,market_group_id)
-    SELECT * FROM UNNEST($1::integer[],$2::text[],$3::integer[],$4::integer[])
-    ON CONFLICT(type_id) DO UPDATE SET name=excluded.name,group_id=excluded.group_id,market_group_id=excluded.market_group_id,updated_at=now()`,
-    [ids,names,groups,markets]);
+  const ids=rows.map(x=>x.id),names=rows.map(x=>x.name),groups=rows.map(x=>x.groupId),markets=rows.map(x=>x.marketId),volumes=rows.map(x=>x.volume);
+  await query(`INSERT INTO item_types(type_id,name,group_id,market_group_id,volume_m3)
+    SELECT * FROM UNNEST($1::integer[],$2::text[],$3::integer[],$4::integer[],$5::float8[])
+    ON CONFLICT(type_id) DO UPDATE SET name=excluded.name,group_id=excluded.group_id,market_group_id=excluded.market_group_id,volume_m3=excluded.volume_m3,updated_at=now()`,
+    [ids,names,groups,markets,volumes]);
   status.imported+=rows.length;
+}
+
+async function syncGroups(){
+  const groupsUrl=process.env.SDE_MARKET_GROUPS_URL??'https://sde.evetech.net/tranquility/latest/marketGroups.jsonl';
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),120_000);
+  try{
+    const r=await fetch(groupsUrl,{signal:controller.signal,headers:{'User-Agent':'EVE-Market-Intelligence/1.0'}});
+    if(!r.ok)throw new Error(`SDE market groups HTTP ${r.status}`);
+    const raw=await r.text();const rows:{id:number;name:string;parent:number|null}[]=[];
+    for(const line of raw.split('\n')){
+      if(!line.trim())continue;
+      const v=JSON.parse(line);
+      const id=Number(v.marketGroupID??v.market_group_id);
+      const n=v.name??v.marketGroupName;
+      const name=typeof n==='string'?n:n?.en??n?.en_US??null;
+      const parent=Number(v.parentGroupID??v.parentGroupId??v.parent_group_id);
+      if(Number.isSafeInteger(id)&&id>0&&name)rows.push({id,name,parent:Number.isSafeInteger(parent)&&parent>0?parent:null});
+    }
+    for(let n=0;n<rows.length;n+=300){
+      const batch=rows.slice(n,n+300);
+      await query(`INSERT INTO market_groups(group_id,name,parent_group_id)
+        SELECT * FROM UNNEST($1::integer[],$2::text[],$3::integer[])
+        ON CONFLICT(group_id) DO UPDATE SET name=excluded.name,parent_group_id=excluded.parent_group_id,updated_at=now()`,
+        [batch.map(x=>x.id),batch.map(x=>x.name),batch.map(x=>x.parent)]);
+    }
+  }finally{clearTimeout(timeout)}
 }
 
 export function catalogStatus(){return {...status};}
@@ -33,7 +61,8 @@ export function startCatalogSync(){
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),15*60_000);
     try{
-      const response=await fetch(url,{signal:controller.signal,headers:{'User-Agent':'EVE-Market-Intelligence/0.5'}});
+      await syncGroups();
+      const response=await fetch(url,{signal:controller.signal,headers:{'User-Agent':'EVE-Market-Intelligence/1.0'}});
       if(!response.ok||!response.body)throw new Error(`SDE catálogo HTTP ${response.status}`);
       const decoder=new TextDecoder();let buffer='';let batch:ReturnType<typeof normalize>[]=[];
       for await (const chunk of response.body){
