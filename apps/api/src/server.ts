@@ -214,7 +214,7 @@ app.get('/api/esi/status',async ()=>{
       const controller=new AbortController();
       const timeout=setTimeout(()=>controller.abort(),8000);
       try{
-        const resp=await fetch(`${process.env.ESI_BASE_URL??'https://esi.evetech.net/latest'}/status/`,{signal:controller.signal,headers:{'User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/0.1'}});
+        const resp=await fetch('https://esi.evetech.net/status',{signal:controller.signal,headers:{'User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/0.1','X-Compatibility-Date':'2025-12-16'}});
         if(!resp.ok)return {state:'error',message:`ESI respondió HTTP ${resp.status}`};
         const data=await resp.json() as {players?:number;server_version?:string};
         return {state:'online',players:data.players??null,serverVersion:data.server_version??null};
