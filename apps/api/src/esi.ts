@@ -1,5 +1,5 @@
 const base = process.env.ESI_BASE_URL ?? 'https://esi.evetech.net/latest';
-const headers = { 'User-Agent': process.env.ESI_USER_AGENT ?? 'EVE-Market-Intelligence/0.1' };
+const headers = { 'User-Agent': process.env.ESI_USER_AGENT ?? 'EVE-Market-Intelligence/0.5', 'X-Compatibility-Date': process.env.ESI_COMPATIBILITY_DATE ?? '2025-12-16' };
 export async function esi<T>(path: string): Promise<{ data: T; headers: Headers }> {
   const res = await fetch(`${base}${path}`, { headers });
   if (!res.ok) throw new Error(`ESI ${res.status}: ${await res.text()}`);
