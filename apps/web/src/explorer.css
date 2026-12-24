@@ -76,7 +76,7 @@
 
 
 /* Simplified station-to-station profit search */
-.explorer-filters-simple{grid-template-columns:1fr 1fr 1fr auto;gap:12px}
+.explorer-filters-simple{grid-template-columns:minmax(130px,1fr) minmax(130px,1fr) minmax(185px,1.25fr) minmax(145px,1fr) auto;gap:12px}
 .explorer-filters-simple .filter-run{white-space:nowrap}
 .explorer-filters-simple .filter-run:disabled,.explorer-top .sync:disabled{opacity:.5;cursor:not-allowed}
 .market-origin-primary{margin:0 0 12px}
@@ -99,3 +99,6 @@
 .trade-cargo-summary strong{color:#76dce1;font-size:19px;font-weight:600}
 .trade-cargo-summary span{color:#9cb8c0;font-size:11px}
 @media(max-width:550px){.trade-cargo-summary{grid-template-columns:1fr}}
+
+.explorer-filters-simple label small{display:block;margin-top:5px;font:10px/1.35 'DM Mono',monospace;color:#839fa7;letter-spacing:0}
+@media(max-width:1300px){.explorer-filters-simple{grid-template-columns:repeat(2,minmax(0,1fr))}.explorer-filters-simple .filter-run{justify-content:center}}
