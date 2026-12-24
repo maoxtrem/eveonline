@@ -5,7 +5,7 @@ import './explorer.css';
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001'; const fmt=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(n));
 export default function Explorer(){
  const [capital,setCapital]=useState('1000000');
- const [capacity,setCapacity]=useState('5000');
+ const [capacity,setCapacity]=useState('50');
  const [sort,setSort]=useState('profit');
  const [data,setData]=useState<any>(null);
  const [selected,setSelected]=useState<any>(null);
@@ -96,7 +96,7 @@ export default function Explorer(){
  </div>
  <div className="explorer-filters explorer-filters-simple">
    <label>CAPITAL DISPONIBLE (ISK)<input type="number" min="1" value={capital} onChange={e=>setCapital(e.target.value)}/></label>
-   <label>CAPACIDAD DE BODEGA (m³)<input type="number" min="1" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
+   <label>BODEGA GENERAL DISPONIBLE (m³)<input type="number" min="1" value={capacity} onChange={e=>setCapacity(e.target.value)}/><small>Venture: 50 m³ base. No incluyas la bodega minera para mercancías normales.</small></label>
    <label>ORDENAR<select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia</option><option value="margin">Mayor rentabilidad (%)</option><option value="jumps">Menos saltos</option></select></label>
    <button className="filter-run" onClick={run} disabled={loading||!stationSelected}><Filter size={14}/> BUSCAR GANANCIAS</button>
  </div>
