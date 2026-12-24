@@ -3,7 +3,7 @@ import { Clipboard, Copy, Filter, LoaderCircle, Map, RefreshCw, Route, ShieldChe
 import './explorer.css';
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001'; const fmt=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(n));
 export default function Explorer(){
- const [mode,setMode]=useState<'hub'|'global'>('hub');const [origin,setOrigin]=useState('jita');const [strategy,setStrategy]=useState<'immediate'|'order'>('immediate');const [capital,setCapital]=useState('1000000');const [capacity,setCapacity]=useState('5000');const [minProfit,setMinProfit]=useState('0');const [minMargin,setMinMargin]=useState('5');const [transportPerJump,setTransportPerJump]=useState('0');const [destination,setDestination]=useState('all');const [sort,setSort]=useState('profit');const [onlyProfitable,setOnlyProfitable]=useState(true);const [data,setData]=useState<any>(null);const [selected,setSelected]=useState<any>(null);const [loading,setLoading]=useState(false);const [error,setError]=useState('');const [apiState,setApiState]=useState<'checking'|'online'|'error'>('checking');const [esiState,setEsiState]=useState<'checking'|'online'|'error'>('checking');const [esiMessage,setEsiMessage]=useState('');const [scan,setScan]=useState<any>(null);const [itemQuery,setItemQuery]=useState('');const [itemMatches,setItemMatches]=useState<Array<{typeId:number;name:string}>>([]);const [selectedType,setSelectedType]=useState<{typeId:number;name:string}|null>(null);const [catalog,setCatalog]=useState<any>(null);const [regionSync,setRegionSync]=useState<any[]>([]);
+ const [mode,setMode]=useState<'hub'|'global'|'station'>('hub');const [origin,setOrigin]=useState('jita');const [strategy,setStrategy]=useState<'immediate'|'order'>('immediate');const [capital,setCapital]=useState('1000000');const [capacity,setCapacity]=useState('5000');const [minProfit,setMinProfit]=useState('0');const [minMargin,setMinMargin]=useState('5');const [transportPerJump,setTransportPerJump]=useState('0');const [destination,setDestination]=useState('all');const [sort,setSort]=useState('profit');const [onlyProfitable,setOnlyProfitable]=useState(true);const [data,setData]=useState<any>(null);const [selected,setSelected]=useState<any>(null);const [loading,setLoading]=useState(false);const [error,setError]=useState('');const [apiState,setApiState]=useState<'checking'|'online'|'error'>('checking');const [esiState,setEsiState]=useState<'checking'|'online'|'error'>('checking');const [esiMessage,setEsiMessage]=useState('');const [scan,setScan]=useState<any>(null);const [itemQuery,setItemQuery]=useState('');const [itemMatches,setItemMatches]=useState<Array<{typeId:number;name:string}>>([]);const [selectedType,setSelectedType]=useState<{typeId:number;name:string}|null>(null);const [catalog,setCatalog]=useState<any>(null);const [regionSync,setRegionSync]=useState<any[]>([]);const [stationQuery,setStationQuery]=useState('');const [stationOptions,setStationOptions]=useState<Array<{stationId:number;name:string;systemId:number;regionId:number;regionName:string;ordersCount:number}>>([]);const [stationSelected,setStationSelected]=useState<{stationId:number;name:string;systemId:number;regionName:string}|null>(null);const [stationSearching,setStationSearching]=useState(false);
  useEffect(()=>{
    const controller=new AbortController();
    if(itemQuery.trim().length<2){setItemMatches([]);return()=>controller.abort()}
@@ -21,18 +21,31 @@ export default function Explorer(){
    void check();const timer=setInterval(()=>void check(),15000);
    return()=>clearInterval(timer);
  },[]);
+ useEffect(()=>{
+   if(mode!=='station'||stationSelected||stationQuery.trim().length<2){setStationOptions([]);setStationSearching(false);return}
+   const controller=new AbortController();setStationSearching(true);
+   const timer=setTimeout(()=>{
+     fetch(`${API}/api/market/origin-stations?q=${encodeURIComponent(stationQuery.trim())}`,{signal:controller.signal})
+       .then(async r=>{if(!r.ok)throw Error(`HTTP ${r.status}`);return r.json()})
+       .then(d=>setStationOptions(d.stations??[]))
+       .catch(()=>setStationOptions([]))
+       .finally(()=>setStationSearching(false));
+   },400);
+   return()=>{clearTimeout(timer);controller.abort()};
+ },[mode,stationQuery,stationSelected]);
  const checkConnections=async()=>{
    try{const r=await fetch(`${API}/health`);setApiState(r.ok?'online':'error')}catch{setApiState('error')}
    try{const r=await fetch(`${API}/api/esi/status`);if(!r.ok)throw Error(`HTTP ${r.status}`);const info=await r.json();setEsiState(info.state==='online'?'online':'error');setEsiMessage(info.message??'')}catch(e){setEsiState('error');setEsiMessage(e instanceof Error?e.message:'Sin respuesta')}
  };
  useEffect(()=>{void checkConnections();const timer=setInterval(()=>{void checkConnections()},30000);return()=>clearInterval(timer)},[]);
  const run=async()=>{
+   if(mode==='station'&&!stationSelected){setError('Selecciona una estación de origen de la lista antes de buscar oportunidades.');return}
    setLoading(true);setError('');setScan(null);
    const scanId=`market-${Date.now()}-${Math.floor(Math.random()*100000)}`;
    let timer:ReturnType<typeof setInterval>|undefined;
    const poll=async()=>{try{const response=await fetch(`${API}/api/explorer/status?scanId=${encodeURIComponent(scanId)}`);if(response.ok)setScan(await response.json())}catch{}};
    try{
-     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,minMargin,strategy,destinations:destination==='all'?'jita,amarr,dodixie,rens,hek':destination,includeLosses:'false',transportPerJump,scanId,...(selectedType?{itemId:String(selectedType.typeId)}:{})});
+     const p=new URLSearchParams({mode,origin,capital,capacity,minProfit,minMargin,strategy,destinations:destination==='all'?(mode==='station'?'all':'jita,amarr,dodixie,rens,hek'):destination,...(mode==='station'&&stationSelected?{originStationId:String(stationSelected.stationId)}:{}),includeLosses:'false',transportPerJump,scanId,...(selectedType?{itemId:String(selectedType.typeId)}:{})});
      timer=setInterval(()=>{void poll()},1200);
      const r=await fetch(`${API}/api/explorer?${p}`);
      if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string'){if(body.message.includes('Invalid enum value')&&body.message.includes('hub'))message='El backend está ejecutando una versión antigua que no admite el origen hub. Actualiza main y recrea el contenedor API con docker compose up -d --force-recreate api';else message+=`: ${body.message}`}}catch{}throw Error(message)}
@@ -42,10 +55,10 @@ export default function Explorer(){
    }catch(e){setError(e instanceof Error?e.message:'Error inesperado');setData(null);setSelected(null);await poll()}
    finally{if(timer)clearInterval(timer);setLoading(false);void checkConnections()}
  };
- useEffect(()=>{void run()},[mode,origin,strategy]);
+ useEffect(()=>{if(mode!=='station')void run()},[mode,origin,strategy]);
  const rows=useMemo(()=>[...(data?.opportunities??[])].filter(o=>!onlyProfitable||o.netProfit>0).sort((a,b)=>sort==='margin'?b.margin-a.margin:sort==='jumps'?a.jumps-b.jumps:b.netProfit-a.netProfit),[data,sort,onlyProfitable]);
  const copy=()=>selected&&navigator.clipboard?.writeText(`COMPRA Y VENTA: ${selected.name}\n1. COMPRA ${fmt(selected.quantity)} unidades en ${selected.sourceStation} (${selected.sourceSystem}) a ${fmt(selected.buyPrice)} ISK/unidad. Inversión: ${fmt(selected.investment)} ISK.\n2. TRANSPORTA hasta ${selected.targetStation} (${selected.targetSystem}), ${selected.jumps} saltos.\n3. ${selected.strategy==='order'?'PUBLICA ORDEN DE VENTA':'VENDE A COMPRADORES'} a ${fmt(selected.sellPrice)} ISK/unidad. Ingresos: ${fmt(selected.revenue)} ISK.\nRESULTADO ESTIMADO: ${fmt(selected.netProfit)} ISK después de impuestos y del transporte configurado.\n${Number(selected.transportCost)===0?'Transporte no incluido.':''} Los precios pueden cambiar.`);
- return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">TRADE FINDER / REAL ESI ORDERS</p><h1>Dónde comprar y vender</h1><p className="subhead">Compara precios reales de ESI. Elige uno de los 11 mercados regionales disponibles como destino; el modo global automático sigue limitado a cinco centros comerciales.</p></div><button className="sync" onClick={run}><RefreshCw size={15}/>{loading?'SCANNING':'REFRESH MARKET'}</button></div><div className="market-catalog-panel">
+ return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">TRADE FINDER / REAL ESI ORDERS</p><h1>Dónde comprar y vender</h1><p className="subhead">Busca qué comprar en la estación donde estás y dónde venderlo con ganancia. También puedes comparar los centros comerciales principales.</p></div><button className="sync" onClick={run}><RefreshCw size={15}/>{loading?'SCANNING':'REFRESH MARKET'}</button></div><div className="market-catalog-panel">
   <div className="market-item-search"><label htmlFor="market-item-search">BUSCAR PRODUCTO EN EL CATÁLOGO</label>
     <input id="market-item-search" placeholder="Escribe un objeto (por ejemplo, Tritanium o Rifter)" value={itemQuery} onChange={e=>{setItemQuery(e.target.value);setSelectedType(null)}}/>
     {itemMatches.length>0&&<div className="market-item-results">{itemMatches.map(t=><button type="button" key={t.typeId} onClick={()=>{setSelectedType(t);setItemQuery(t.name);setItemMatches([])}}>{t.name}<small>#{t.typeId}</small></button>)}</div>}
@@ -58,15 +71,26 @@ export default function Explorer(){
   </div>
 </div>
 <div className="explorer-filters">
-  <label>COMPRAR EN<select value={origin} onChange={e=>setOrigin(e.target.value)} disabled={mode==='global'}><option value="jita">Jita IV-4</option><option value="amarr">Amarr VIII</option><option value="dodixie">Dodixie IX-20</option><option value="rens">Rens VI-8</option><option value="hek">Hek VIII-12</option></select></label>
+  <label>COMPRAR EN<select value={mode==='station'?'custom':origin} onChange={e=>{if(e.target.value==='custom'){setMode('station')}else{setOrigin(e.target.value);setMode('hub')}}} disabled={mode==='global'}><option value="custom">Mi estación actual (buscar)</option><option value="jita">Jita IV-4</option><option value="amarr">Amarr VIII</option><option value="dodixie">Dodixie IX-20</option><option value="rens">Rens VI-8</option><option value="hek">Hek VIII-12</option></select></label>
   <label>DESTINO<select value={destination} onChange={e=>setDestination(e.target.value)}><option value="all">Todos los mercados consultados</option><option value="jita">Jita — The Forge</option><option value="dodixie">Dodixie</option><option value="amarr">Amarr</option><option value="rens">Rens</option><option value="hek">Hek</option><option value="lonetrek">Lonetrek</option><option value="the citadel">The Citadel</option><option value="essence">Essence</option><option value="verge vendor">Verge Vendor</option><option value="everyshore">Everyshore</option><option value="tash-murkon">Tash-Murkon</option></select></label>
   <label>CAPITAL ISK<input value={capital} onChange={e=>setCapital(e.target.value)}/></label>
   <label>BODEGA m³<input value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
   <label>ORDENAR<select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia</option><option value="margin">Mayor margen</option><option value="jumps">Menos saltos</option></select></label>
   <label style={{display:"flex",alignItems:"center",gap:8,whiteSpace:"nowrap"}}><input type="checkbox" checked={onlyProfitable} onChange={e=>setOnlyProfitable(e.target.checked)}/>Solo ganancias</label><button className="filter-run" onClick={run}><Filter size={14}/> BUSCAR PRODUCTOS</button>
 </div>
+{mode==='station'&&<div className="market-origin-station">
+  <div className="market-station-entry">
+    <label htmlFor="station-source-query">ESTACIÓN EN LA QUE ESTÁS</label>
+    <input id="station-source-query" placeholder="Escribe el sistema o estación, por ejemplo Lanngisi" value={stationQuery} onChange={e=>{setStationQuery(e.target.value);setStationSelected(null)}}/>
+    {stationSearching&&<small>Buscando estaciones con órdenes de venta sincronizadas…</small>}
+    {stationSelected?<div className="market-station-current"><b>Origen seleccionado: {stationSelected.name}</b><span>Región: {stationSelected.regionName} · ID: {stationSelected.stationId}</span><button onClick={()=>{setStationSelected(null);setStationQuery('')}}>Cambiar estación</button></div>
+    :stationOptions.length>0?<div className="market-station-results">{stationOptions.map(o=><button key={o.stationId} onClick={()=>{setStationSelected(o);setStationQuery(o.name);setStationOptions([])}}><strong>{o.name}</strong><small>{o.regionName} · {o.ordersCount} artículos con órdenes</small></button>)}</div>
+    :!stationSearching&&stationQuery.trim().length>=2&&<small>Sin coincidencias entre las estaciones con datos sincronizados. Escribe el nombre exacto del sistema o parte del nombre de la estación.</small>}
+  </div>
+  <p>Se comprarán productos solo en esta estación y se buscarán compradores en los mercados sincronizados. No necesitas comenzar en Jita.</p>
+</div>}
 <details className="explorer-advanced"><summary>Opciones avanzadas de mercado</summary><div className="explorer-filters">
-  <label>COBERTURA<select value={mode} onChange={e=>setMode(e.target.value as 'hub'|'global')}><option value="hub">Comprar en la estación seleccionada</option><option value="global">Comparar estaciones de los 5 mercados (global parcial)</option></select></label>
+  <label>COBERTURA<select value={mode} onChange={e=>setMode(e.target.value as 'hub'|'global'|'station')}><option value="hub">Centro comercial elegido</option><option value="station">Mi estación actual</option><option value="global">Comparar estaciones de los 5 mercados (global parcial)</option></select></label>
   <label>ESTRATEGIA<select value={strategy} onChange={e=>setStrategy(e.target.value as 'immediate'|'order')}><option value="immediate">Vender a compradores existentes</option><option value="order">Publicar orden de venta (estimado)</option></select></label>
   <label>TRANSPORTE (ISK POR SALTO)<input type="number" min="0" value={transportPerJump} onChange={e=>setTransportPerJump(e.target.value)}/><small>0 = coste no incluido</small></label><label>BENEFICIO MÍNIMO<input value={minProfit} onChange={e=>setMinProfit(e.target.value)}/></label><label>MARGEN MÍNIMO (%)<input type="number" min="0" value={minMargin} onChange={e=>setMinMargin(e.target.value)}/></label>
   <button className="filter-run" onClick={run}>APLICAR</button>
