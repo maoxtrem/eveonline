@@ -143,11 +143,12 @@ async function marketNames(stationIds:number[],systemIds:number[]){
   const stations=[...new Set(stationIds.filter(id=>id>0&&id<1_000_000_000))];
   const systems=[...new Set(systemIds.filter(id=>id>0))];
   const names=new Map<number,string>();
-  const [a,b]=await Promise.all([
+  const [a,b,c]=await Promise.all([
     query<{id:string;name:string}>('SELECT location_id::text AS id,name FROM market_location_names WHERE location_id=ANY($1::bigint[])',[stations]),
-    query<{id:number;name:string}>('SELECT system_id AS id,name FROM market_system_names WHERE system_id=ANY($1::integer[])',[systems])
+    query<{id:number;name:string}>('SELECT system_id AS id,name FROM market_system_names WHERE system_id=ANY($1::integer[])',[systems]),
+    query<{id:number;name:string}>('SELECT system_id AS id,system_name AS name FROM eve_universe_systems WHERE system_id=ANY($1::integer[])',[systems])
   ]);
-  for(const n of [...a.rows,...b.rows])names.set(Number(n.id),n.name);
+  for(const n of [...a.rows,...b.rows,...c.rows])names.set(Number(n.id),n.name);
   const missing=[...new Set([...stations,...systems])].filter(id=>!names.has(id));
   const base=process.env.ESI_BASE_URL??'https://esi.evetech.net/latest';
   for(let i=0;i<missing.length;i+=500){
@@ -369,17 +370,28 @@ app.get('/api/market/origin-stations',async(req)=>{
  const {q}=z.object({q:z.string().trim().min(2).max(120)}).parse(req.query);
  const queryText=q.toLowerCase();
  let systemId:number|null=null;
- try{
-   const response=await fetch(`${process.env.ESI_BASE_URL??'https://esi.evetech.net/latest'}/universe/ids/`,{
-     method:'POST',
-     headers:{'Content-Type':'application/json','X-Compatibility-Date':process.env.ESI_COMPATIBILITY_DATE??'2025-12-16','User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/1.0'},
-     body:JSON.stringify([q])
-   });
-   if(response.ok){
-     const data=await response.json() as {systems?:Array<{id:number;name:string}>;stations?:Array<{id:number;name:string}>};
-     systemId=data.systems?.find(v=>v.name.toLowerCase()===queryText)?.id??null;
+ const localSystem=await query<{id:number}>(
+   'SELECT system_id AS id FROM eve_universe_systems WHERE lower(system_name)=$1 LIMIT 1',
+   [queryText]);
+ systemId=localSystem.rows[0]?.id??null;
+ // Before the first static-map import we still support exact system lookup.
+ if(!systemId){
+   const ready=await query<{exists:boolean}>('SELECT EXISTS(SELECT 1 FROM eve_universe_graph_status WHERE id=1) AS "exists"');
+   if(!ready.rows[0]?.exists){
+     try{
+       const response=await fetch(`${process.env.ESI_BASE_URL??'https://esi.evetech.net/latest'}/universe/ids/`,{
+         method:'POST',signal:AbortSignal.timeout(6000),
+         headers:{'Content-Type':'application/json','X-Compatibility-Date':process.env.ESI_COMPATIBILITY_DATE??'2025-12-16',
+           'User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/1.0'},
+         body:JSON.stringify([q])
+       });
+       if(response.ok){
+         const data=await response.json() as {systems?:Array<{id:number;name:string}>};
+         systemId=data.systems?.find(v=>v.name.toLowerCase()===queryText)?.id??null;
+       }
+     }catch(e){app.log.warn({err:e},'Fallback system lookup failed')}
    }
- }catch(e){app.log.warn({err:e},'System name lookup failed')}
+ }
  const found=await query<{stationId:string;systemId:number;regionId:number;regionName:string;ordersCount:number;name:string|null}>(`
  SELECT s.location_id::text AS "stationId",MAX(s.system_id)::int AS "systemId",
    s.region_id AS "regionId",MAX(r.name) AS "regionName",
@@ -567,7 +579,8 @@ app.get('/api/explorer', async (req) => {
       security:params.security,transportPerJump:params.transportPerJump,
       regionIds:regions.map(r=>r.regionId).sort((a,b)=>a-b),
       candidates:process.env.MARKET_SCAN_CANDIDATES??'6000',
-      perType:process.env.MARKET_TARGETS_PER_ITEM??'128'};
+      perType:process.env.MARKET_TARGETS_PER_ITEM??'128',
+      maxResults:process.env.MARKET_MAX_RESULTS??'750'};
     const cacheKey='evemi:scan:v3:'+snapshotToken+':'+
       createHash('sha256').update(JSON.stringify(keyParams)).digest('hex');
     const cacheHit=await readCache<any>(cacheKey);
