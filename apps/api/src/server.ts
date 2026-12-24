@@ -77,6 +77,41 @@ async function profitableTypesFromSnapshots(
   `,[sourceRegions,sourceStations,targetRegions,tax,capital,capacity,limit]);
   return r.rows;
 }
+type StationTradeCandidate={
+ typeId:number;name:string;volume:number;targetRegionId:number;targetRegion:string;
+ targetLocationId:string;targetSystemId:number;potential:number;
+};
+async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:number,regionIds:number[],capital:number,capacity:number,tax:number,limit:number){
+ const r=await query<StationTradeCandidate>(`
+ WITH offers AS (
+   SELECT s.type_id,s.location_id,s.system_id,s.best_ask,s.ask_volume,
+     i.name,i.volume_m3
+   FROM market_order_summary s JOIN item_types i ON i.type_id=s.type_id
+   JOIN market_region_sync sr ON sr.region_id=s.region_id AND sr.last_success_at IS NOT NULL
+   WHERE s.region_id=$1 AND s.location_id=$2 AND s.best_ask>0 AND s.ask_volume>0
+     AND s.best_ask<=$4 AND i.volume_m3>0 AND i.volume_m3<=$5
+ ), candidates AS (
+   SELECT o.type_id AS "typeId",o.name,o.volume_m3::float8 AS volume,
+     t.region_id AS "targetRegionId",mr.name AS "targetRegion",
+     t.location_id::text AS "targetLocationId",t.system_id AS "targetSystemId",
+     (LEAST(o.ask_volume,t.bid_volume,FLOOR($4::numeric/o.best_ask),
+       FLOOR($5::numeric/o.volume_m3)) *
+       (t.best_bid*(1-$6::numeric)-o.best_ask))::float8 AS potential
+   FROM offers o
+   CROSS JOIN LATERAL (
+     SELECT t.region_id,t.location_id,t.system_id,t.best_bid,t.bid_volume
+     FROM market_order_summary t
+     JOIN market_region_sync tr ON tr.region_id=t.region_id AND tr.last_success_at IS NOT NULL
+     WHERE t.type_id=o.type_id AND t.region_id=ANY($3::integer[])
+       AND t.location_id<>o.location_id
+       AND t.best_bid>o.best_ask/(1-$6::numeric) AND t.bid_volume>0
+     ORDER BY t.best_bid DESC LIMIT 24
+   ) t JOIN market_regions mr ON mr.region_id=t.region_id
+ )
+ SELECT * FROM candidates WHERE potential>0 ORDER BY potential DESC LIMIT $7
+ `,[sourceRegionId,sourceLocationId,regionIds,capital,capacity,tax,limit+1]);
+ return {candidates:r.rows.slice(0,limit),truncated:r.rows.length>limit};
+}
 async function explorerTypes(originRegionId=10000002,originStationId=jitaStationId) {
   const seeds=await ensureCommonTypes();
   try{
@@ -471,6 +506,89 @@ app.get('/api/explorer', async (req) => {
     (params.mode==='global'?destinationConfig:regions).map(d=>d.regionId),
     params.salesTax,params.capital,params.capacity,80
   );updateScan(scanId,{stage:'Consultando resúmenes de órdenes en PostgreSQL',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
+  if(params.mode==='station'){
+    const candidateLimit=Math.max(100,Math.min(20000,Number(process.env.MARKET_SCAN_CANDIDATES??6000)||6000));
+    const regionIds=regions.map(r=>r.regionId);
+    const shortlisted=await stationTradeCandidates(originHub.regionId,originHub.stationId,regionIds,params.capital,params.capacity,params.salesTax,candidateLimit);
+    const candidates=shortlisted.candidates;
+    diagnostics.itemsAnalyzed=new Set(candidates.map(c=>c.typeId)).size;
+    updateScan(scanId,{stage:`Evaluando ${candidates.length} combinaciones de estaciones`,itemsPlanned:candidates.length});
+    const sourceName=await query<{name:string}>('SELECT name FROM market_regions WHERE region_id=$1',[originHub.regionId]);
+    const sourceRegionName=sourceName.rows[0]?.name??'Región de origen';
+    const routePromises=new Map<number,ReturnType<typeof secureRouteBetween>>();
+    const stationNames=new Map<number,Promise<string|null>>();
+    const systemNames=new Map<number,Promise<string|null>>();
+    const resolveStation=(id:number)=>{if(!stationNames.has(id))stationNames.set(id,publicStationName(id));return stationNames.get(id)!};
+    const resolveSystem=(id:number)=>{if(!systemNames.has(id))systemNames.set(id,publicSystemName(id));return systemNames.get(id)!};
+    const resolveRoute=(systemId:number)=>{if(!routePromises.has(systemId))routePromises.set(systemId,secureRouteBetween(originHub.systemId,systemId));return routePromises.get(systemId)!};
+    const batchSize=90;
+    const sqlColumns=`o.order_id,o.type_id,o.region_id,o.system_id,o.location_id,o.is_buy_order,
+      o.price::float8 AS price,o.volume_remain::float8 AS volume_remain,
+      o.min_volume,o.issued`;
+    for(let start=0;start<candidates.length;start+=batchSize){
+      const batch=candidates.slice(start,start+batchSize);
+      const ids=[...new Set(batch.map(c=>c.typeId))];
+      const wanted=batch.map(c=>({type_id:c.typeId,region_id:c.targetRegionId,location_id:c.targetLocationId}));
+      const [sourceRows,targetRows]=await Promise.all([
+        query<any>(`SELECT ${sqlColumns} FROM market_orders o
+          WHERE o.region_id=$1 AND o.location_id=$2 AND o.is_buy_order=false
+          AND o.type_id=ANY($3::integer[])`,[originHub.regionId,originHub.stationId,ids]),
+        query<any>(`SELECT ${sqlColumns} FROM
+          jsonb_to_recordset($1::jsonb) AS w(type_id integer,region_id integer,location_id bigint)
+          JOIN market_orders o ON o.type_id=w.type_id AND o.region_id=w.region_id
+          AND o.location_id=w.location_id WHERE o.is_buy_order=true`,
+          [JSON.stringify(wanted)])
+      ]);
+      const asks=new Map<number,any[]>();
+      for(const order of sourceRows.rows){const id=Number(order.type_id);if(!asks.has(id))asks.set(id,[]);asks.get(id)!.push(order)}
+      const bids=new Map<string,any[]>();
+      for(const order of targetRows.rows){const key=`${order.type_id}:${order.region_id}:${order.location_id}`;if(!bids.has(key))bids.set(key,[]);bids.get(key)!.push(order)}
+      const evaluate=async(c:StationTradeCandidate)=>{
+        const destId=Number(c.targetLocationId);
+        diagnostics.pairsAnalyzed++;
+        const sourceOrders=asks.get(c.typeId)??[];
+        const targetOrders=bids.get(`${c.typeId}:${c.targetRegionId}:${c.targetLocationId}`)??[];
+        if(!sourceOrders.length||!targetOrders.length){diagnostics.excluded.noDepth++;return}
+        // Check actual price levels and buyer minimum quantities before external route lookups.
+        const trade=tradeDepth(c.typeId,c.name,sourceOrders,targetOrders,originHub.stationId,destId,{
+          capital:params.capital,units:1_000_000_000,strategy:'immediate',tax:params.salesTax,
+          broker:0,transportPerJump:0,jumps:0,volume:Number(c.volume),capacity:params.capacity
+        });
+        if(!trade){diagnostics.excluded.noDepth++;return}
+        if(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin){diagnostics.excluded.filters++;return}
+        const route=await resolveRoute(c.targetSystemId);
+        if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}
+        const transportCost=route.jumps*params.transportPerJump;
+        const netProfit=trade.netProfit-transportCost;
+        const margin=trade.investment?netProfit/trade.investment*100:0;
+        if(netProfit<=0||netProfit<params.minProfit||margin<params.minMargin){diagnostics.excluded.filters++;return}
+        diagnostics.positive++;
+        const [targetStation,targetSystem]=await Promise.all([resolveStation(destId),resolveSystem(c.targetSystemId)]);
+        results.push({...trade,jumps:route.jumps,transportCost,netProfit,margin,route,
+          sourceRegion:sourceRegionName,targetRegion:c.targetRegion,
+          sourceStation:originHub.name,sourceSystem:await resolveSystem(originHub.systemId)??`System ${originHub.systemId}`,
+          targetStation:targetStation??`Location ${destId}`,targetSystem:targetSystem??`System ${c.targetSystemId}`,
+          routeUpdatedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),
+          strategy:'immediate',realizable:true,
+          note:'Oferta de venta de la estación de origen y órdenes de compra de la estación de destino; verifica disponibilidad y volumen mínimo antes de viajar.'});
+      };
+      // Limit simultaneous route requests to avoid overwhelming ESI.
+      for(let i=0;i<batch.length;i+=6)await Promise.all(batch.slice(i,i+6).map(evaluate));
+      updateScan(scanId,{stage:`Comparadas ${Math.min(start+batchSize,candidates.length)} de ${candidates.length} combinaciones`,
+        analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,fetchedBooks:start+batch.length});
+    }
+    diagnostics.returned=results.length;
+    diagnostics.notes.push(`Preselección SQL: ${candidates.length} pares de órdenes de estaciones, ${diagnostics.itemsAnalyzed} artículos distintos.`);
+    if(shortlisted.truncated)diagnostics.notes.push(`El análisis alcanzó el límite configurable de ${candidateLimit} combinaciones; pueden existir más.`);
+    diagnostics.notes.push('Las órdenes se extraen de la última sincronización completa de cada región, sin actualizar ESI al pulsar Buscar.');
+    updateScan(scanId,{state:'complete',stage:'Análisis amplio completado',analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,finishedAt:new Date().toISOString()});
+    return {generatedAt:new Date().toISOString(),
+      source:{stationId:originHub.stationId,station:originHub.name},filters:params,
+      opportunities:results.sort((a,b)=>b.netProfit-a.netProfit),diagnostics,
+      coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit},
+      warnings:['Los datos provienen del último lote regional sincronizado; consulta las órdenes en el juego antes de operar.',
+        'No incluye el transporte si el coste por salto está configurado en cero.']};
+  }
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
     const key=`${regionId}:${typeId}`;
     if(!orderCache.has(key)){
