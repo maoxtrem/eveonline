@@ -280,6 +280,43 @@ app.get('/api/sync/regions',async()=>{
    [[10000002,10000043,10000032,10000030,10000042]]);
  return {regions:result.rows,generatedAt:new Date().toISOString()};
 });
+// Find market stations by exact solar-system name (via ESI IDs) or cached station name.
+// Only stations with synchronized sell orders can be used as a trading origin.
+app.get('/api/market/origin-stations',async(req)=>{
+ const {q}=z.object({q:z.string().trim().min(2).max(120)}).parse(req.query);
+ const queryText=q.toLowerCase();
+ let systemId:number|null=null;
+ try{
+   const response=await fetch(`${process.env.ESI_BASE_URL??'https://esi.evetech.net/latest'}/universe/ids/`,{
+     method:'POST',
+     headers:{'Content-Type':'application/json','X-Compatibility-Date':process.env.ESI_COMPATIBILITY_DATE??'2025-12-16','User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/1.0'},
+     body:JSON.stringify([q])
+   });
+   if(response.ok){
+     const data=await response.json() as {systems?:Array<{id:number;name:string}>;stations?:Array<{id:number;name:string}>};
+     systemId=data.systems?.find(v=>v.name.toLowerCase()===queryText)?.id??null;
+   }
+ }catch(e){app.log.warn({err:e},'System name lookup failed')}
+ const found=await query<{stationId:string;systemId:number;regionId:number;regionName:string;ordersCount:number;name:string|null}>(`
+ SELECT s.location_id::text AS "stationId",MAX(s.system_id)::int AS "systemId",
+   s.region_id AS "regionId",MAX(r.name) AS "regionName",
+   count(*)::int AS "ordersCount",MAX(n.name) AS name
+ FROM market_order_summary s
+ JOIN market_regions r ON r.region_id=s.region_id
+ JOIN market_region_sync st ON st.region_id=s.region_id AND st.last_success_at IS NOT NULL
+ LEFT JOIN market_location_names n ON n.location_id=s.location_id
+ WHERE s.best_ask IS NOT NULL AND s.location_id<1000000000
+   AND (($2::int IS NOT NULL AND s.system_id=$2)
+     OR n.name ILIKE '%'||$1||'%')
+ GROUP BY s.location_id,s.region_id
+ ORDER BY CASE WHEN MAX(n.name) ILIKE $1||'%' THEN 0 ELSE 1 END,
+   count(*) DESC LIMIT 35`,[q,systemId]);
+ const named=await Promise.all(found.rows.map(async row=>{
+   const name=row.name??await publicStationName(Number(row.stationId));
+   return {...row,stationId:Number(row.stationId),name:name??`Station ${row.stationId}`};
+ }));
+ return {stations:named,systemMatched:systemId!==null,synchronizedOnly:true};
+});
 app.get('/api/market/categories',async(req)=>{
  const {parentId}=z.object({parentId:z.coerce.number().int().optional()}).parse(req.query);
  const result=await query<any>(`SELECT g.group_id AS "groupId",g.name,g.parent_group_id AS "parentGroupId",
