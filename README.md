@@ -115,40 +115,104 @@ También existe `.github/workflows/validate.yml` para ejecutar compilación y co
 - SDE: https://developers.eveonline.com/docs/services/static-data/
 
 
-## Optimización del buscador por estación (diciembre de 2026)
+## Motor de oportunidades de alta cobertura (diciembre de 2026)
 
-En el modo principal **Mi estación actual**, el explorador no se detiene ya en 80 tipos ni
-en ocho estaciones por región. El proceso tiene dos etapas:
+El modo principal **Buscar ganancias > Mi estación actual** compara las órdenes
+sin descargar mercados al pulsar Buscar. El worker es el único responsable de
+sincronizar periódicamente los libros regionales oficiales de ESI.
 
-1. **Preselección masiva en PostgreSQL:** evalúa los artículos disponibles en la estación
-   actual y compara los mejores compradores de todas las regiones con datos completos.
-   Selecciona hasta 24 estaciones compradoras por artículo y ordena pares por un
-   beneficio **máximo teórico**, acotado por capital, carga y volumen publicado.
-2. **Validación por lotes:** recupera los niveles reales de órdenes en consultas
-   agrupadas, respeta cantidades mínimas de órdenes compradoras y calcula la cantidad
-   más conveniente. Solamente después consulta las rutas seguras. Se reutilizan rutas,
-   nombres y estaciones durante toda la búsqueda y se limita la concurrencia externa.
+### Arquitectura
 
-Por defecto se procesan hasta **6.000 combinaciones candidatas** por búsqueda. Este
-límite se configura en el servicio **api** mediante la variable opcional
-`MARKET_SCAN_CANDIDATES` (admite valores entre 100 y 20.000). Aumentarlo puede
-elevar considerablemente la duración, consultas de ruta y carga de la API.
+1. **ESI -> PostgreSQL:** el worker descarga las órdenes de las regiones
+   configuradas. Publica `market_orders` y `market_order_summary`
+   **atómicamente por región**, sin exponer descargas a medio completar.
+   También conserva `min_volume` de la orden compradora.
+2. **SDE -> grafo estático local:** el worker descarga diariamente, cuando hace
+   falta, `mapSolarSystems.jsonl` y `mapStargates.jsonl` de la fuente oficial.
+   Guarda sistemas, seguridad y conexiones en PostgreSQL. La API construye un
+   árbol BFS reutilizable para cada sistema de origen; así calcula rutas por
+   **puertas estelares high-sec sin invocar ESI por cada destino**. Hasta que la
+   importación esté lista, recurre al servicio de rutas ESI y conserva sus
+   respuestas validadas en `market_secure_routes`.
+3. **Preselección PostgreSQL:** índices especializados permiten comparar todos
+   los artículos de la estación de origen con los compradores sincronizados.
+   Se consideran por defecto hasta **128 estaciones por artículo**, ordenadas
+   por un máximo **teórico** de beneficio (precio, volumen, capital y bodega).
+   Esto no equivale a un precio garantizado.
+4. **Validación exacta por lotes:** la API recupera los niveles de precio y
+   cantidades de las órdenes reales de las estaciones candidatas. Evalúa cada
+   operación con el motor `trade-depth.ts`, sujeta a cantidades mínimas de los
+   compradores, capital, capacidad e impuesto configurado. Solo entonces aplica
+   la ruta segura local y el coste de transporte, si se indicó.
+5. **Nombres en lotes:** estaciones y sistemas se consultan primero en
+   PostgreSQL/SDE. Los nombres que falten se resuelven con llamadas ESI
+   agrupadas y se conservan localmente; no se realiza una consulta por cada
+   oportunidad detectada.
+6. **Redis opcional:** resultados completos se reutilizan durante 120 segundos
+   con claves que incluyen parámetros y las fechas de los últimos lotes
+   regionales **completos**. Una nueva sincronización genera otra clave y
+   no reutiliza resultados antiguos. La API sigue funcionando sin Redis.
+7. **Protección temporal:** se ignoran regiones cuyos precios tengan más de
+   180 minutos sin una sincronización completa. Cuando cambian los lotes
+   regionales durante un análisis, se advierte y no se guarda el resultado
+   en caché.
 
-La respuesta de `/api/explorer` incorpora `coverage`: artículos distintos, pares
-preseleccionados, límite efectivo y si se truncó la búsqueda. La UI muestra la
-cobertura y no afirma que los resultados sean exhaustivos.
+### Límites configurables
 
-**Limitaciones pendientes:** un máximo de 24 ubicaciones de destino por artículo,
-la selección de candidatos basada en un precio máximo teórico, disponibilidad
-variable entre sincronizaciones, precios de estructuras no necesariamente accesibles
-y rutas ESI que pueden cambiar. Solo se evalúan las regiones completamente
-sincronizadas. El cálculo utiliza las órdenes de compradores en su estación exacta,
-sin asumir que todas las órdenes regionales sean ejecutables remotamente.
+En `compose.yaml`, dentro de `api.environment`:
 
-La sincronización incorpora también `min_volume` de ESI. Tras desplegar, los lotes
-existentes obtendrán el dato real cuando el worker vuelva a sincronizar cada región.
-
-Para ampliar el límite, agrega en `compose.yaml` bajo `api.environment`:
 ```yaml
-MARKET_SCAN_CANDIDATES: "10000"
+MARKET_SCAN_CANDIDATES: "12000"        # máximas combinaciones preseleccionadas (100..20000)
+MARKET_TARGETS_PER_ITEM: "128"         # estaciones por artículo (24..1024)
+MARKET_MAX_RESULTS: "750"              # filas devueltas al navegador (100..2000)
+MARKET_MAX_SNAPSHOT_AGE_MINUTES: "180" # máxima antigüedad permitida (30..1440)
+REDIS_ENABLED: "true"
+REDIS_HOST: redis
+REDIS_PORT: "6379"
 ```
+
+**Analizar 12.000 candidatos no significa devolver 12.000 filas.** Se
+evalúan las combinaciones disponibles y solo se transfieren las mejores 750
+para evitar una página pesada. La respuesta `/api/explorer` incluye
+`coverage`, que informa cuántos artículos, pares y resultados se evaluaron,
+si se alcanzó un límite y si cambió el estado del mercado durante el cálculo.
+
+La búsqueda no promete exhaustividad matemática: la preselección usa cotas
+superiores, existe un límite por artículo y solo se cubren las regiones
+sincronizadas. Tampoco garantiza que una orden siga activa después de viajar,
+que una estructura privada sea accesible ni la ausencia de gankeos en high-sec.
+
+### Despliegue y comprobación
+
+```bash
+cd /home/maoxtrem/eveonline
+git pull origin main
+docker compose up -d --build --force-recreate api worker web redis
+docker compose ps
+docker compose logs --tail=80 worker api
+docker compose exec redis redis-cli ping
+curl http://localhost:3001/api/market/route-engine
+```
+
+Después del primer despliegue, el worker debe descargar el grafo SDE; el
+endpoint `route-engine` indicará `local-sde` cuando la importación
+termine. La primera búsqueda puede tardar más mientras se calientan cachés
+y PostgreSQL crea sus índices. No borres el volumen PostgreSQL: las nuevas
+tablas e índices se crean mediante `ensureSchema()`.
+
+Para validar cálculos y rutas después de modificar código:
+
+```bash
+npm run typecheck
+npm run test
+npm run build
+```
+
+**Herramientas que no se añadieron:** PgBouncer y particionado. Una única API
+local con `pg.Pool` no demuestra todavía un cuello de botella de conexiones,
+y el worker ya renueva por región en transacciones. Añadir infraestructura sin
+mediciones puede empeorar la latencia y complejizar el despliegue.
+
+Documentación oficial: 
+- [CCP SDE estático](https://developers.eveonline.com/docs/services/static-data/)
+- [CCP cálculo de rutas local](https://developers.eveonline.com/docs/guides/route-calculation/)
