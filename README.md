@@ -113,3 +113,42 @@ También existe `.github/workflows/validate.yml` para ejecutar compilación y co
 - ESI: https://developers.eveonline.com/docs/services/esi/
 - Caché y límites de órdenes: https://developers.eveonline.com/blog/market-orders-rate-limit-rolls-out-on-february-24-2026
 - SDE: https://developers.eveonline.com/docs/services/static-data/
+
+
+## Optimización del buscador por estación (diciembre de 2026)
+
+En el modo principal **Mi estación actual**, el explorador no se detiene ya en 80 tipos ni
+en ocho estaciones por región. El proceso tiene dos etapas:
+
+1. **Preselección masiva en PostgreSQL:** evalúa los artículos disponibles en la estación
+   actual y compara los mejores compradores de todas las regiones con datos completos.
+   Selecciona hasta 24 estaciones compradoras por artículo y ordena pares por un
+   beneficio **máximo teórico**, acotado por capital, carga y volumen publicado.
+2. **Validación por lotes:** recupera los niveles reales de órdenes en consultas
+   agrupadas, respeta cantidades mínimas de órdenes compradoras y calcula la cantidad
+   más conveniente. Solamente después consulta las rutas seguras. Se reutilizan rutas,
+   nombres y estaciones durante toda la búsqueda y se limita la concurrencia externa.
+
+Por defecto se procesan hasta **6.000 combinaciones candidatas** por búsqueda. Este
+límite se configura en el servicio **api** mediante la variable opcional
+`MARKET_SCAN_CANDIDATES` (admite valores entre 100 y 20.000). Aumentarlo puede
+elevar considerablemente la duración, consultas de ruta y carga de la API.
+
+La respuesta de `/api/explorer` incorpora `coverage`: artículos distintos, pares
+preseleccionados, límite efectivo y si se truncó la búsqueda. La UI muestra la
+cobertura y no afirma que los resultados sean exhaustivos.
+
+**Limitaciones pendientes:** un máximo de 24 ubicaciones de destino por artículo,
+la selección de candidatos basada en un precio máximo teórico, disponibilidad
+variable entre sincronizaciones, precios de estructuras no necesariamente accesibles
+y rutas ESI que pueden cambiar. Solo se evalúan las regiones completamente
+sincronizadas. El cálculo utiliza las órdenes de compradores en su estación exacta,
+sin asumir que todas las órdenes regionales sean ejecutables remotamente.
+
+La sincronización incorpora también `min_volume` de ESI. Tras desplegar, los lotes
+existentes obtendrán el dato real cuando el worker vuelva a sincronizar cada región.
+
+Para ampliar el límite, agrega en `compose.yaml` bajo `api.environment`:
+```yaml
+MARKET_SCAN_CANDIDATES: "10000"
+```
