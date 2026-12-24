@@ -691,10 +691,19 @@ app.get('/api/explorer', async (req) => {
     const response={generatedAt:new Date().toISOString(),
       source:{stationId:originHub.stationId,station:originHub.name},filters:params,
       opportunities:ranked,diagnostics,
-      coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit,found:results.length,returned:ranked.length,maxResults},
+      coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit,found:results.length,returned:ranked.length,maxResults,snapshotChanged:false},
       warnings:['Los datos provienen del último lote regional sincronizado; consulta las órdenes en el juego antes de operar.',
         'No incluye el transporte si el coste por salto está configurado en cero.']};
-    await writeCache(cacheKey,response,120);
+    const endGenerations=await query<{regionId:number;updatedAt:string}>(`
+      SELECT region_id AS "regionId",last_success_at::text AS "updatedAt" FROM market_region_sync
+      WHERE last_success_at IS NOT NULL AND region_id=ANY($1::integer[])
+      ORDER BY region_id`,[[originHub.regionId,...regions.map(r=>r.regionId)]]);
+    response.coverage.snapshotChanged=JSON.stringify(endGenerations.rows)!==JSON.stringify(generations.rows);
+    if(response.coverage.snapshotChanged){
+      response.warnings.unshift('Una o más regiones se actualizaron durante el análisis. Los precios pueden mezclar dos instantáneas; vuelve a buscar antes de operar.');
+    }else{
+      await writeCache(cacheKey,response,120);
+    }
     return {...response,cache:{hit:false,snapshot:snapshotToken}};
   }
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
