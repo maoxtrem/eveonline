@@ -1,4 +1,6 @@
 import Fastify from 'fastify';
+import { createHash } from 'node:crypto';
+import { readCache, writeCache } from './redis-cache.js';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
 import { z } from 'zod';
@@ -82,35 +84,37 @@ type StationTradeCandidate={
  targetLocationId:string;targetSystemId:number;potential:number;
 };
 async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:number,regionIds:number[],capital:number,capacity:number,tax:number,limit:number){
- const r=await query<StationTradeCandidate>(`
- WITH offers AS (
-   SELECT s.type_id,s.location_id,s.system_id,s.best_ask,s.ask_volume,
-     i.name,i.volume_m3
-   FROM market_order_summary s JOIN item_types i ON i.type_id=s.type_id
-   JOIN market_region_sync sr ON sr.region_id=s.region_id AND sr.last_success_at IS NOT NULL
-   WHERE s.region_id=$1 AND s.location_id=$2 AND s.best_ask>0 AND s.ask_volume>0
-     AND s.best_ask<=$4 AND i.volume_m3>0 AND i.volume_m3<=$5
- ), candidates AS (
-   SELECT o.type_id AS "typeId",o.name,o.volume_m3::float8 AS volume,
-     t.region_id AS "targetRegionId",mr.name AS "targetRegion",
-     t.location_id::text AS "targetLocationId",t.system_id AS "targetSystemId",
-     (LEAST(o.ask_volume,t.bid_volume,FLOOR($4::numeric/o.best_ask),
-       FLOOR($5::numeric/o.volume_m3)) *
-       (t.best_bid*(1-$6::numeric)-o.best_ask))::float8 AS potential
-   FROM offers o
-   CROSS JOIN LATERAL (
-     SELECT t.region_id,t.location_id,t.system_id,t.best_bid,t.bid_volume
-     FROM market_order_summary t
-     JOIN market_region_sync tr ON tr.region_id=t.region_id AND tr.last_success_at IS NOT NULL
-     WHERE t.type_id=o.type_id AND t.region_id=ANY($3::integer[])
-       AND t.location_id<>o.location_id
-       AND t.best_bid>o.best_ask/(1-$6::numeric) AND t.bid_volume>0
-     ORDER BY t.best_bid DESC LIMIT 24
-   ) t JOIN market_regions mr ON mr.region_id=t.region_id
- )
- SELECT * FROM candidates WHERE potential>0 ORDER BY potential DESC LIMIT $7
- `,[sourceRegionId,sourceLocationId,regionIds,capital,capacity,tax,limit+1]);
- return {candidates:r.rows.slice(0,limit),truncated:r.rows.length>limit};
+  const perType=Math.max(24,Math.min(1024,Number(process.env.MARKET_TARGETS_PER_ITEM??128)||128));
+  const r=await query<StationTradeCandidate>(`
+   WITH offers AS (
+     SELECT s.type_id,s.location_id,s.system_id,s.best_ask,s.ask_volume,
+       i.name,i.volume_m3
+     FROM market_order_summary s JOIN item_types i ON i.type_id=s.type_id
+     JOIN market_region_sync sr ON sr.region_id=s.region_id AND sr.last_success_at IS NOT NULL
+     WHERE s.region_id=$1 AND s.location_id=$2 AND s.best_ask>0 AND s.ask_volume>0
+       AND s.best_ask<=$4 AND i.volume_m3>0 AND i.volume_m3<=$5
+   ), candidates AS (
+     SELECT o.type_id AS "typeId",o.name,o.volume_m3::float8 AS volume,
+       t.region_id AS "targetRegionId",mr.name AS "targetRegion",
+       t.location_id::text AS "targetLocationId",t.system_id AS "targetSystemId",
+       t.potential::float8 AS potential
+     FROM offers o
+     CROSS JOIN LATERAL (
+       SELECT t.region_id,t.location_id,t.system_id,
+         (LEAST(o.ask_volume,t.bid_volume,FLOOR($4::numeric/o.best_ask),
+           FLOOR($5::numeric/o.volume_m3)) *
+           (t.best_bid*(1-$6::numeric)-o.best_ask)) AS potential
+       FROM market_order_summary t
+       JOIN market_region_sync tr ON tr.region_id=t.region_id AND tr.last_success_at IS NOT NULL
+       WHERE t.type_id=o.type_id AND t.region_id=ANY($3::integer[])
+         AND t.location_id<>o.location_id
+         AND t.best_bid>o.best_ask/(1-$6::numeric) AND t.bid_volume>0
+       ORDER BY potential DESC LIMIT $8
+     ) t JOIN market_regions mr ON mr.region_id=t.region_id
+   )
+   SELECT * FROM candidates WHERE potential>0 ORDER BY potential DESC LIMIT $7
+  `,[sourceRegionId,sourceLocationId,regionIds,capital,capacity,tax,limit+1,perType]);
+  return {candidates:r.rows.slice(0,limit),truncated:r.rows.length>limit,perType};
 }
 async function explorerTypes(originRegionId=10000002,originStationId=jitaStationId) {
   const seeds=await ensureCommonTypes();
@@ -168,8 +172,44 @@ async function highSecRoute(destinationSystemId: number) {
   } catch { return { jumps: 0, systems: [], highSec: false, minimumSecurity: 0 }; }
 }
 async function secureRouteBetween(fromSystemId:number, toSystemId:number) {
-  if(fromSystemId===toSystemId){try{const sec=Number((await cached(`system:${fromSystemId}`,()=>staticSystem(fromSystemId),86_400_000)).security_status??0);return {jumps:0,systems:[fromSystemId],highSec:Math.round(sec*10)/10>=.5,minimumSecurity:sec}}catch{return {jumps:0,systems:[fromSystemId],highSec:false,minimumSecurity:0}}}
-  try { const route=await cached(`secure-route:${fromSystemId}:${toSystemId}`,()=>esi<number[]>(`/route/${fromSystemId}/${toSystemId}/?flag=secure`),86_400_000); const systems=route.data; const security=await Promise.all(systems.map(async id=>{try{return Number((await cached(`system:${id}`,()=>staticSystem(id),86_400_000)).security_status??0)}catch{return 0}})); return {jumps:Math.max(0,systems.length-1),systems,highSec:security.every(s=>Math.round(s*10)/10>=.5),minimumSecurity:Math.min(...security)}; } catch { return {jumps:0,systems:[],highSec:false,minimumSecurity:0}; }
+  type Route={jumps:number;systems:number[];highSec:boolean;minimumSecurity:number};
+  // A route is stable enough to cache for 24 hours. Keep only validated results.
+  try{
+    const found=await query<{jumps:number;systems:number[];highSec:boolean;minimumSecurity:number}>(`
+      SELECT jumps,systems,high_sec AS "highSec",minimum_security AS "minimumSecurity"
+      FROM market_secure_routes WHERE origin_system_id=$1 AND destination_system_id=$2
+        AND checked_at>now()-interval '24 hours'`,[fromSystemId,toSystemId]);
+    if(found.rows[0])return found.rows[0];
+  }catch(e){app.log.warn({err:e},'Persistent route cache unavailable')}
+  let result:Route;
+  if(fromSystemId===toSystemId){
+    try{
+      const sec=Number((await cached(`system:${fromSystemId}`,()=>staticSystem(fromSystemId),86_400_000)).security_status??0);
+      result={jumps:0,systems:[fromSystemId],highSec:Math.round(sec*10)/10>=.5,minimumSecurity:sec};
+    }catch{return {jumps:0,systems:[fromSystemId],highSec:false,minimumSecurity:0}}
+  }else{
+    try{
+      const route=await cached(`secure-route:${fromSystemId}:${toSystemId}`,
+        ()=>esi<number[]>(`/route/${fromSystemId}/${toSystemId}/?flag=secure`),86_400_000);
+      const systems=route.data;
+      if(!systems.length||systems[0]!==fromSystemId||systems[systems.length-1]!==toSystemId)throw Error('Unexpected route');
+      const security=await Promise.all(systems.map(async id=>{
+        try{return Number((await cached(`system:${id}`,()=>staticSystem(id),86_400_000)).security_status??0)}
+        catch{return 0}
+      }));
+      result={jumps:systems.length-1,systems,highSec:security.every(v=>Math.round(v*10)/10>=.5),minimumSecurity:Math.min(...security)};
+    }catch{return {jumps:0,systems:[],highSec:false,minimumSecurity:0}}
+  }
+  // The cache is an optimization, not a prerequisite for serving results.
+  try{
+    await query(`INSERT INTO market_secure_routes(origin_system_id,destination_system_id,jumps,high_sec,minimum_security,systems,checked_at)
+      VALUES($1,$2,$3,$4,$5,$6,now())
+      ON CONFLICT(origin_system_id,destination_system_id) DO UPDATE SET
+        jumps=excluded.jumps,high_sec=excluded.high_sec,minimum_security=excluded.minimum_security,
+        systems=excluded.systems,checked_at=excluded.checked_at`,
+      [fromSystemId,toSystemId,result.jumps,result.highSec,result.minimumSecurity,result.systems]);
+  }catch(e){app.log.warn({err:e},'Unable to store checked route')}
+  return result;
 }
 async function publicSystemName(systemId:number|null){if(!systemId)return null;try{return (await cached(`system:${systemId}`,()=>staticSystem(systemId),86_400_000)).name}catch{return null}}
 function tradeDepth(typeId:number,name:string,sourceOrders:any[],targetOrders:any[],sourceLocation:number,targetLocation:number,options:{capital:number;units:number;strategy:string;tax:number;broker:number;transportPerJump:number;jumps:number;volume:number;capacity:number}){
@@ -532,13 +572,35 @@ app.get('/api/explorer', async (req) => {
     originHub={stationId:params.originStationId,systemId:station.systemId,regionId:station.regionId,name:await publicStationName(params.originStationId)??`Station ${params.originStationId}`};
   }
   const regions=explorerDestinations.filter(d=>(requested.has('all')||requested.has(d.name.toLowerCase()))&&(params.mode==='station'||d.name.toLowerCase()!==originHub.name.toLowerCase()));
-  const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId!);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await profitableTypesFromSnapshots(
+  const allRegions=params.mode==='global'?destinationConfig:destinationConfig.filter(d=>d.name==='Jita'||requested.has(d.name.toLowerCase()));const types=params.mode==='station'?[]:params.itemId?[await (async()=>{const r=await query<SearchResult>('SELECT type_id AS "typeId",name FROM item_types WHERE type_id=$1',[params.itemId]);if(r.rows[0])return r.rows[0];const t=await staticType(params.itemId!);await query('INSERT INTO item_types(type_id,name,group_id,market_group_id) VALUES($1,$2,$3,$4) ON CONFLICT(type_id) DO NOTHING',[params.itemId,t.name,t.group_id,t.market_group_id]);return {typeId:params.itemId,name:t.name}})()]:await profitableTypesFromSnapshots(
     params.mode==='global'?destinationConfig.map(d=>d.regionId):[originHub.regionId],
     params.mode==='global'?Object.values(tradeHubs).map(h=>h.stationId):[originHub.stationId],
     (params.mode==='global'?destinationConfig:regions).map(d=>d.regionId),
     params.salesTax,params.capital,params.capacity,80
   );updateScan(scanId,{stage:'Consultando resúmenes de órdenes en PostgreSQL',itemsPlanned:types.length});const results:any[]=[];const diagnostics={itemsAnalyzed:types.length,pairsAnalyzed:0,positive:0,returned:0,excluded:{noSourceOrders:0,noTargetOrders:0,noDepth:0,negative:0,security:0,filters:0,other:0},notes:[] as string[]};
   if(params.mode==='station'){
+    // The key includes the LAST COMPLETE market snapshots, not the scanId or timestamps
+    // from in-progress downloads. A region publication automatically invalidates the key.
+    const generations=await query<{regionId:number;updatedAt:string}>(`
+      SELECT region_id AS "regionId",last_success_at::text AS "updatedAt" FROM market_region_sync
+      WHERE last_success_at IS NOT NULL AND region_id=ANY($1::integer[])
+      ORDER BY region_id`,[[originHub.regionId,...regions.map(r=>r.regionId)]]);
+    const snapshotToken=createHash('sha256').update(JSON.stringify(generations.rows)).digest('hex').slice(0,20);
+    const keyParams={station:originHub.stationId,capital:params.capital,capacity:params.capacity,
+      tax:params.salesTax,minProfit:params.minProfit,minMargin:params.minMargin,
+      security:params.security,transportPerJump:params.transportPerJump,
+      regionIds:regions.map(r=>r.regionId).sort((a,b)=>a-b),
+      candidates:process.env.MARKET_SCAN_CANDIDATES??'6000',
+      perType:process.env.MARKET_TARGETS_PER_ITEM??'128'};
+    const cacheKey='evemi:scan:v3:'+snapshotToken+':'+
+      createHash('sha256').update(JSON.stringify(keyParams)).digest('hex');
+    const cacheHit=await readCache<any>(cacheKey);
+    if(cacheHit){
+      updateScan(scanId,{state:'complete',stage:'Resultado reutilizado de los últimos datos sincronizados',
+        analyzedPairs:cacheHit.diagnostics?.pairsAnalyzed??0,found:cacheHit.opportunities?.length??0,
+        itemsPlanned:cacheHit.coverage?.candidatePairs??0,finishedAt:new Date().toISOString()});
+      return {...cacheHit,cache:{hit:true,snapshot:snapshotToken}};
+    }
     const candidateLimit=Math.max(100,Math.min(20000,Number(process.env.MARKET_SCAN_CANDIDATES??6000)||6000));
     const regionIds=regions.map(r=>r.regionId);
     const shortlisted=await stationTradeCandidates(originHub.regionId,originHub.stationId,regionIds,params.capital,params.capacity,params.salesTax,candidateLimit);
@@ -611,15 +673,18 @@ app.get('/api/explorer', async (req) => {
     }
     diagnostics.returned=results.length;
     diagnostics.notes.push(`Preselección SQL: ${candidates.length} pares de órdenes de estaciones, ${diagnostics.itemsAnalyzed} artículos distintos.`);
+    diagnostics.notes.push(`Se analizaron hasta ${shortlisted.perType} estaciones compradoras por producto; pueden existir más.`);
     if(shortlisted.truncated)diagnostics.notes.push(`El análisis alcanzó el límite configurable de ${candidateLimit} combinaciones; pueden existir más.`);
     diagnostics.notes.push('Las órdenes se extraen de la última sincronización completa de cada región, sin actualizar ESI al pulsar Buscar.');
     updateScan(scanId,{state:'complete',stage:'Análisis amplio completado',analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,finishedAt:new Date().toISOString()});
-    return {generatedAt:new Date().toISOString(),
+    const response={generatedAt:new Date().toISOString(),
       source:{stationId:originHub.stationId,station:originHub.name},filters:params,
       opportunities:results.sort((a,b)=>b.netProfit-a.netProfit),diagnostics,
       coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit},
       warnings:['Los datos provienen del último lote regional sincronizado; consulta las órdenes en el juego antes de operar.',
         'No incluye el transporte si el coste por salto está configurado en cero.']};
+    await writeCache(cacheKey,response,120);
+    return {...response,cache:{hit:false,snapshot:snapshotToken}};
   }
   const orderCache=new Map<string,any[]>();const getOrders=async(regionId:number,typeId:number)=>{
     const key=`${regionId}:${typeId}`;
