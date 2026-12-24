@@ -91,3 +91,11 @@
 .market-search-coverage{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin-top:10px;padding:10px 13px;border:1px solid #28505b;border-radius:6px;background:#0e222b;color:#9cbbc3;font-size:11px}
 .market-search-coverage strong{display:inline-flex;align-items:center;gap:6px;color:#7ce1db;font-weight:500}
 .market-search-coverage small{flex-basis:100%;color:#d2b582;line-height:1.4}
+
+
+.trade-cargo-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.trade-cargo-summary>div{display:flex;flex-direction:column;gap:6px;padding:12px 15px;border:1px solid #25515a;border-radius:6px;background:#10242c}
+.trade-cargo-summary small{color:#84a7af;font:10px 'DM Mono',monospace}
+.trade-cargo-summary strong{color:#76dce1;font-size:19px;font-weight:600}
+.trade-cargo-summary span{color:#9cb8c0;font-size:11px}
+@media(max-width:550px){.trade-cargo-summary{grid-template-columns:1fr}}
