@@ -366,6 +366,14 @@ app.get('/api/sync/regions',async()=>{
 });
 // Find market stations by exact solar-system name (via ESI IDs) or cached station name.
 // Only stations with synchronized sell orders can be used as a trading origin.
+app.get('/api/market/route-engine',async()=>{
+ const result=await query<{updatedAt:string;systemCount:number;linkCount:number}>(`
+ SELECT updated_at AS "updatedAt",system_count AS "systemCount",link_count AS "linkCount"
+ FROM eve_universe_graph_status WHERE id=1`);
+ return {mode:result.rows[0]?'local-sde':'esi-fallback',ready:Boolean(result.rows[0]),
+   updatedAt:result.rows[0]?.updatedAt??null,
+   systems:result.rows[0]?.systemCount??0,connections:result.rows[0]?.linkCount??0};
+});
 app.get('/api/market/origin-stations',async(req)=>{
  const {q}=z.object({q:z.string().trim().min(2).max(120)}).parse(req.query);
  const queryText=q.toLowerCase();
