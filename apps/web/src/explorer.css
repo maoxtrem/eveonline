@@ -73,3 +73,16 @@
 .market-station-current{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:9px;color:#71e6bf;font-size:11px}
 .market-station-current span{color:#91afb7}
 .market-station-current button{margin-left:auto;background:#143640;border:1px solid #38717a;border-radius:4px;color:#85dce3;padding:5px 8px;cursor:pointer;font-size:10px}
+
+
+/* Simplified station-to-station profit search */
+.explorer-filters-simple{grid-template-columns:1fr 1fr 1fr auto;gap:12px}
+.explorer-filters-simple .filter-run{white-space:nowrap}
+.explorer-filters-simple .filter-run:disabled,.explorer-top .sync:disabled{opacity:.5;cursor:not-allowed}
+.market-origin-primary{margin:0 0 12px}
+.trade-category-guide{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding:13px 17px;border:1px solid #285761;border-radius:6px;background:#112932;color:#d9edef;font-size:12px}
+.trade-category-guide b{display:flex;align-items:center;gap:8px;color:#65dfe6}
+.trade-category-guide span{font-size:13px;color:#e7f4f4;line-height:1.6;overflow-wrap:anywhere}
+.trade-category-guide small{color:#829da5;font-size:10px}
+@media(max-width:950px){.explorer-filters-simple{grid-template-columns:1fr 1fr}.explorer-filters-simple .filter-run{justify-content:center}}
+@media(max-width:560px){.explorer-filters-simple{grid-template-columns:1fr}}
