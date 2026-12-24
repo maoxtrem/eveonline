@@ -350,7 +350,7 @@ app.get('/api/esi/status',async ()=>{
         const data=await resp.json() as {players?:number;server_version?:string};
         return {state:'online',players:data.players??null,serverVersion:data.server_version??null};
       }finally{clearTimeout(timeout)}
-    },30_000);
+    },90_000);
     return {checkedAt:new Date().toISOString(),...state};
   }catch(e){return {state:'error',checkedAt:new Date().toISOString(),message:e instanceof Error?e.message:'No se puede contactar ESI'}}
 });
@@ -623,11 +623,13 @@ app.get('/api/explorer', async (req) => {
       const [sourceRows,targetRows]=await Promise.all([
         query<any>(`SELECT ${sqlColumns} FROM market_orders o
           WHERE o.region_id=$1 AND o.location_id=$2 AND o.is_buy_order=false
-          AND o.type_id=ANY($3::integer[])`,[originHub.regionId,originHub.stationId,ids]),
+          AND o.type_id=ANY($3::integer[])
+          AND (o.duration IS NULL OR o.issued + o.duration * interval '1 day'>now())`,[originHub.regionId,originHub.stationId,ids]),
         query<any>(`SELECT ${sqlColumns} FROM
           jsonb_to_recordset($1::jsonb) AS w(type_id integer,region_id integer,location_id bigint)
           JOIN market_orders o ON o.type_id=w.type_id AND o.region_id=w.region_id
-          AND o.location_id=w.location_id WHERE o.is_buy_order=true`,
+          AND o.location_id=w.location_id WHERE o.is_buy_order=true
+          AND (o.duration IS NULL OR o.issued + o.duration * interval '1 day'>now())`,
           [JSON.stringify(wanted)])
       ]);
       const asks=new Map<number,any[]>();
