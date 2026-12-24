@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
 import { readCache, writeCache } from './redis-cache.js';
 import { tradeDepth } from './trade-depth.js';
+import { localHighSecRoute } from './universe-routes.js';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
 import { z } from 'zod';
@@ -209,7 +210,11 @@ async function highSecRoute(destinationSystemId: number) {
     return { jumps: Math.max(0, systems.length - 1), systems, highSec: checks.every(s => Math.round(s*10)/10 >= .5), minimumSecurity: Math.min(...checks) };
   } catch { return { jumps: 0, systems: [], highSec: false, minimumSecurity: 0 }; }
 }
-async function secureRouteBetween(fromSystemId:number, toSystemId:number) {
+async function secureRouteBetween(fromSystemId:number, toSystemId:number, allowUnsafe=false) {
+  // Prefer CCP's locally imported static stargate graph. A single BFS tree
+  // covers every destination from the selected station, without route ESI calls.
+  const local=await localHighSecRoute(fromSystemId,toSystemId);
+  if(local&&(local.highSec||!allowUnsafe))return local;
   type Route={jumps:number;systems:number[];highSec:boolean;minimumSecurity:number};
   // A route is stable enough to cache for 24 hours. Keep only validated results.
   try{
@@ -581,7 +586,7 @@ app.get('/api/explorer', async (req) => {
     const sourceName=await query<{name:string}>('SELECT name FROM market_regions WHERE region_id=$1',[originHub.regionId]);
     const sourceRegionName=sourceName.rows[0]?.name??'Región de origen';
     const routePromises=new Map<number,ReturnType<typeof secureRouteBetween>>();
-    const resolveRoute=(systemId:number)=>{if(!routePromises.has(systemId))routePromises.set(systemId,secureRouteBetween(originHub.systemId,systemId));return routePromises.get(systemId)!};
+    const resolveRoute=(systemId:number)=>{if(!routePromises.has(systemId))routePromises.set(systemId,secureRouteBetween(originHub.systemId,systemId,params.security==='all'));return routePromises.get(systemId)!};
     const batchSize=90;
     const sqlColumns=`o.order_id,o.type_id,o.region_id,o.system_id,o.location_id,o.is_buy_order,
       o.price::float8 AS price,o.volume_remain::float8 AS volume_remain,
@@ -686,7 +691,7 @@ app.get('/api/explorer', async (req) => {
       const maxBid=Math.max(...targetOrders.filter((o:any)=>o.is_buy_order&&Number(o.location_id)===targetLocation).map((o:any)=>Number(o.price)));
       if(!Number.isFinite(minAsk)||!Number.isFinite(maxBid)||maxBid*(1-params.salesTax)<=minAsk){diagnostics.excluded.filters++;return;}
     }
-    if(diagnostics.pairsAnalyzed%4===0)updateScan(scanId,{analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,stage:'Evaluando precios y seguridad de rutas'});const route=await secureRouteBetween(sourceSystem,targetSystem);if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId)),capacity:params.capacity});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
+    if(diagnostics.pairsAnalyzed%4===0)updateScan(scanId,{analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,stage:'Evaluando precios y seguridad de rutas'});const route=await secureRouteBetween(sourceSystem,targetSystem,params.security==='all');if(params.security==='high-sec'&&!route.highSec){diagnostics.excluded.security++;return}const trade=tradeDepth(Number(type.typeId),type.name,sourceOrders,targetOrders,sourceLocation,targetLocation,{capital:params.capital,units:1_000_000_000,strategy:params.strategy,tax:params.salesTax,broker:params.brokerFee,transportPerJump:params.transportPerJump,jumps:route.jumps,volume:await typeVolume(Number(type.typeId)),capacity:params.capacity});if(!trade){diagnostics.excluded.noDepth++;return}if(trade.netProfit>0)diagnostics.positive++;else diagnostics.excluded.negative++;if(!params.includeLosses&&(trade.netProfit<=0||trade.netProfit<params.minProfit||trade.margin<params.minMargin)) {diagnostics.excluded.filters++;return}const sourceStation=await publicStationName(sourceLocation);const targetStation=await publicStationName(targetLocation);const sourceSystemName=await publicSystemName(sourceSystem);const targetSystemName=await publicSystemName(targetSystem);results.push({...trade,sourceRegion:sourceRegion.name,targetRegion:targetRegion.name,sourceStation:sourceStation??`Location ${sourceLocation}`,sourceSystem:sourceSystemName??`System ${sourceSystem}`,targetStation:targetStation??`Location ${targetLocation}`,targetSystem:targetSystemName??`System ${targetSystem}`,route,updatedAt:new Date().toISOString(),strategy:params.strategy,realizable:params.strategy==='immediate',note:params.strategy==='immediate'?'Venta contra órdenes de compra actuales y ubicación exacta.':'Beneficio potencial: requiere publicar una orden y encontrar comprador.'});
   };
   if(params.mode!=='global'){
     const source={regionId:originHub.regionId,name:originHub.name,systemId:originHub.systemId};for(const type of types){const sourceOrders=await getOrders(source.regionId,Number(type.typeId));const sourceAsks=sourceOrders.filter(o=>!o.is_buy_order&&Number(o.location_id)===originHub.stationId);if(!sourceAsks.length){diagnostics.excluded.noSourceOrders++;continue}for(const target of regions){if(target.name===source.name)continue;const targetOrders=await getOrders(target.regionId,Number(type.typeId));const targetGroups=locations(targetOrders,params.strategy==='immediate');if(!targetGroups.length){diagnostics.excluded.noTargetOrders++;continue}targetGroups.sort((a,b)=>{const av=Math.max(...a[1].map(o=>Number(o.price))),bv=Math.max(...b[1].map(o=>Number(o.price)));return params.strategy==='immediate'?bv-av:av-bv});for(const [location,orders] of targetGroups.slice(0,8)){if(location===originHub.stationId)continue;const targetSystem=Number(orders[0].system_id??target.systemId);await addCandidate(type,source,target,sourceOrders,targetOrders,originHub.stationId,location,originHub.systemId,targetSystem)}}}
