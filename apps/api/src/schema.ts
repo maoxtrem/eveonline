@@ -80,6 +80,26 @@ export async function ensureSchema(){
     CREATE INDEX IF NOT EXISTS market_order_summary_target
       ON market_order_summary(type_id,region_id,best_bid) WHERE best_bid IS NOT NULL;
     CREATE INDEX IF NOT EXISTS market_order_summary_rank_bid ON market_order_summary(type_id,best_bid DESC) WHERE best_bid IS NOT NULL;
+    -- The worker maintains a local stargate graph from CCP's Static Data Export.
+    CREATE TABLE IF NOT EXISTS eve_universe_systems (
+      system_id INTEGER PRIMARY KEY,
+      system_name TEXT NOT NULL,
+      security DOUBLE PRECISION NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS eve_universe_links (
+      origin_system_id INTEGER NOT NULL,
+      destination_system_id INTEGER NOT NULL,
+      PRIMARY KEY(origin_system_id,destination_system_id)
+    );
+    CREATE INDEX IF NOT EXISTS eve_universe_links_destination
+      ON eve_universe_links(destination_system_id,origin_system_id);
+    CREATE TABLE IF NOT EXISTS eve_universe_graph_status (
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      system_count INTEGER NOT NULL DEFAULT 0,
+      link_count INTEGER NOT NULL DEFAULT 0
+    );
     -- Reuse expensive security-checked routes across scans and API restarts.
     CREATE TABLE IF NOT EXISTS market_secure_routes (
       origin_system_id INTEGER NOT NULL,
