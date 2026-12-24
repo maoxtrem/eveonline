@@ -7,6 +7,7 @@ const fmtVolume=(n:number|undefined|null)=>n==null||!Number.isFinite(Number(n))?
 export default function Explorer(){
  const [capital,setCapital]=useState('1000000');
  const [capacity,setCapacity]=useState('50');
+ const [accountingLevel,setAccountingLevel]=useState('0');
  const [sort,setSort]=useState('profit');
  const [data,setData]=useState<any>(null);
  const [selected,setSelected]=useState<any>(null);
@@ -71,7 +72,7 @@ export default function Explorer(){
    let timer:ReturnType<typeof setInterval>|undefined;
    const poll=async()=>{try{const response=await fetch(`${API}/api/explorer/status?scanId=${encodeURIComponent(scanId)}`);if(response.ok)setScan(await response.json())}catch{}};
    try{
-     const p=new URLSearchParams({mode:'station',originStationId:String(stationSelected!.stationId),capital,capacity,minProfit:'0',minMargin:'0',strategy:'immediate',destinations:'all',includeLosses:'false',transportPerJump:'0',security:'high-sec',scanId});
+     const p=new URLSearchParams({mode:'station',originStationId:String(stationSelected!.stationId),capital,capacity,salesTax:String(0.075*(1-0.11*Number(accountingLevel))),minProfit:'0',minMargin:'0',strategy:'immediate',destinations:'all',includeLosses:'false',transportPerJump:'0',security:'high-sec',scanId});
      timer=setInterval(()=>{void poll()},1200);
      const r=await fetch(`${API}/api/explorer?${p}`);
      if(!r.ok){let message=`Error HTTP ${r.status} al consultar el mercado`;try{const body=await r.json();if(typeof body.message==='string'){if(body.message.includes('Invalid enum value')&&body.message.includes('hub'))message='El backend está ejecutando una versión antigua que no admite el origen hub. Actualiza main y recrea el contenedor API con docker compose up -d --force-recreate api';else message+=`: ${body.message}`}}catch{}throw Error(message)}
@@ -98,6 +99,7 @@ export default function Explorer(){
  <div className="explorer-filters explorer-filters-simple">
    <label>CAPITAL DISPONIBLE (ISK)<input type="number" min="1" value={capital} onChange={e=>setCapital(e.target.value)}/></label>
    <label>BODEGA GENERAL DISPONIBLE (m³)<input type="number" min="1" value={capacity} onChange={e=>setCapacity(e.target.value)}/><small>Venture: 50 m³ base. No incluyas la bodega minera para mercancías normales.</small></label>
+   <label>CONTABILIDAD (ACCOUNTING)<select value={accountingLevel} onChange={e=>setAccountingLevel(e.target.value)}>{[0,1,2,3,4,5].map(level=><option key={level} value={level}>Nivel {level} · {(7.5*(1-0.11*level)).toFixed(3)}% impuesto</option>)}</select><small>Selecciona tu nivel real; 0 es el cálculo conservador.</small></label>
    <label>ORDENAR<select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia</option><option value="margin">Mayor rentabilidad (%)</option><option value="jumps">Menos saltos</option></select></label>
    <button className="filter-run" onClick={run} disabled={loading||!stationSelected}><Filter size={14}/> BUSCAR GANANCIAS</button>
  </div>
