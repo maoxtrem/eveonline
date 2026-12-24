@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { pool, query } from './db.js';
 import { ensureSchema, MARKET_REGIONS } from './schema.js';
 import { startCatalogSync } from './catalog.js';
+import { refreshUniverseGraphIfDue } from './universe-import.js';
 
 const BASE=process.env.ESI_BASE_URL??'https://esi.evetech.net/latest';
 const COMPAT=process.env.ESI_COMPATIBILITY_DATE??'2025-12-16';
@@ -118,7 +119,16 @@ async function main(){
     WHERE status='running'`);
   console.log('Market worker started');
   let lastCatalogCheck=0;
+  let lastGraphCheck=0;
+  let graphBusy=false;
   while(!stopping){
+    if(!graphBusy&&Date.now()-lastGraphCheck>6*60*60_000){
+      lastGraphCheck=Date.now();
+      graphBusy=true;
+      void refreshUniverseGraphIfDue()
+        .catch(err=>console.error('SDE universe graph import:',err))
+        .finally(()=>{graphBusy=false});
+    }
     if(Date.now()-lastCatalogCheck>24*60*60_000){
       lastCatalogCheck=Date.now();
       try{
