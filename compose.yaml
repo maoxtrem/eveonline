@@ -35,6 +35,8 @@ services:
       REDIS_ENABLED: "true"
       MARKET_SCAN_CANDIDATES: "12000"
       MARKET_TARGETS_PER_ITEM: "128"
+      MARKET_MAX_RESULTS: "750"
+      MARKET_MAX_SNAPSHOT_AGE_MINUTES: "180"
       WEB_ORIGIN: http://localhost:3000
       ESI_BASE_URL: https://esi.evetech.net/latest
       ESI_USER_AGENT: EVE-Market-Intelligence/0.1 (local development)
