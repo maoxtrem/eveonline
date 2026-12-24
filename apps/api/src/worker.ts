@@ -10,7 +10,7 @@ const SYNC_MS=Math.max(300_000,Number(process.env.MARKET_SYNC_INTERVAL_MS??'6000
 const SECONDARY_MS=Math.max(SYNC_MS,Number(process.env.MARKET_SECONDARY_INTERVAL_MS??'1800000'));
 const TIMEOUT_MS=30_000;
 const pause=(ms:number)=>new Promise(r=>setTimeout(r,ms));
-type EsiOrder={order_id:number;type_id:number;system_id:number;location_id:number;is_buy_order:boolean;price:number;volume_remain:number;issued:string;duration?:number;range?:string};
+type EsiOrder={order_id:number;type_id:number;system_id:number;location_id:number;is_buy_order:boolean;price:number;volume_remain:number;issued:string;duration?:number;range?:string;min_volume?:number};
 let stopping=false;
 
 async function page(regionId:number,pageNumber:number):Promise<{orders:EsiOrder[];pages:number;retryAt?:number}>{
@@ -42,10 +42,10 @@ async function page(regionId:number,pageNumber:number):Promise<{orders:EsiOrder[
 async function stage(runId:string,regionId:number,orders:EsiOrder[]){
   const valid=orders.filter(o=>Number.isSafeInteger(o.order_id)&&Number.isSafeInteger(o.type_id)&&Number.isSafeInteger(o.system_id)&&Number.isSafeInteger(o.location_id)&&Number(o.price)>0&&Number(o.volume_remain)>0&&Number.isFinite(Date.parse(o.issued)));
   for(let i=0;i<valid.length;i+=400){
-    const batch=valid.slice(i,i+400).map(o=>({order_id:o.order_id,type_id:o.type_id,system_id:o.system_id,location_id:o.location_id,is_buy_order:o.is_buy_order,price:o.price,volume_remain:o.volume_remain,issued:o.issued,duration:o.duration??null,order_range:o.range??null}));
-    await query(`INSERT INTO market_order_stage(run_id,region_id,order_id,type_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range)
-      SELECT $1::uuid,$2::integer,t.order_id,t.type_id,t.system_id,t.location_id,t.is_buy_order,t.price,t.volume_remain,t.issued,t.duration,t.order_range
-      FROM jsonb_to_recordset($3::jsonb) AS t(order_id bigint,type_id integer,system_id integer,location_id bigint,is_buy_order boolean,price numeric,volume_remain bigint,issued timestamptz,duration integer,order_range text)
+    const batch=valid.slice(i,i+400).map(o=>({order_id:o.order_id,type_id:o.type_id,system_id:o.system_id,location_id:o.location_id,is_buy_order:o.is_buy_order,price:o.price,volume_remain:o.volume_remain,issued:o.issued,duration:o.duration??null,order_range:o.range??null,min_volume:Math.max(1,Number(o.min_volume??1))}));
+    await query(`INSERT INTO market_order_stage(run_id,region_id,order_id,type_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range,min_volume)
+      SELECT $1::uuid,$2::integer,t.order_id,t.type_id,t.system_id,t.location_id,t.is_buy_order,t.price,t.volume_remain,t.issued,t.duration,t.order_range,t.min_volume
+      FROM jsonb_to_recordset($3::jsonb) AS t(order_id bigint,type_id integer,system_id integer,location_id bigint,is_buy_order boolean,price numeric,volume_remain bigint,issued timestamptz,duration integer,order_range text,min_volume integer)
       ON CONFLICT(run_id,order_id) DO UPDATE SET volume_remain=excluded.volume_remain,price=excluded.price`,[runId,regionId,JSON.stringify(batch)]);
   }
   return valid.length;
@@ -79,8 +79,8 @@ async function syncRegion(regionId:number,period:number){
         FROM market_order_stage s LEFT JOIN item_types t ON t.type_id=s.type_id
         WHERE s.run_id=$1 AND t.type_id IS NULL ON CONFLICT DO NOTHING`,[runId]);
       await client.query('DELETE FROM market_orders WHERE region_id=$1',[regionId]);
-      await client.query(`INSERT INTO market_orders(order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range,fetched_at)
-        SELECT order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range,now()
+      await client.query(`INSERT INTO market_orders(order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range,min_volume,fetched_at)
+        SELECT order_id,type_id,region_id,system_id,location_id,is_buy_order,price,volume_remain,issued,duration,order_range,min_volume,now()
         FROM market_order_stage WHERE run_id=$1`,[runId]);
       await client.query('DELETE FROM market_order_summary WHERE region_id=$1',[regionId]);
       await client.query(`INSERT INTO market_order_summary(region_id,type_id,location_id,system_id,best_ask,best_bid,ask_volume,bid_volume,updated_at)
