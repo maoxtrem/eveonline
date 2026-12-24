@@ -16,6 +16,7 @@ export default function Explorer(){
  const [esiMessage,setEsiMessage]=useState('');
  const [scan,setScan]=useState<any>(null);
  const [regionSync,setRegionSync]=useState<any[]>([]);
+ const [routeEngine,setRouteEngine]=useState<{ready:boolean;systems:number;connections:number;updatedAt:string|null}|null>(null);
  const [stationQuery,setStationQuery]=useState('');
  const [stationOptions,setStationOptions]=useState<Array<{stationId:number;name:string;systemId:number;regionId:number;regionName:string;ordersCount:number}>>([]);
  const [stationSelected,setStationSelected]=useState<{stationId:number;name:string;systemId:number;regionName:string}|null>(null);
@@ -25,6 +26,12 @@ export default function Explorer(){
  useEffect(()=>{
    const check=()=>fetch(`${API}/api/sync/regions`).then(r=>r.ok?r.json():{regions:[]}).then(d=>setRegionSync(d.regions??[])).catch(()=>{});
    void check();const timer=setInterval(()=>void check(),15000);
+   return()=>clearInterval(timer);
+ },[]);
+ useEffect(()=>{
+   const update=()=>fetch(`${API}/api/market/route-engine`)
+     .then(r=>r.ok?r.json():null).then(setRouteEngine).catch(()=>{});
+   void update();const timer=setInterval(()=>void update(),60000);
    return()=>clearInterval(timer);
  },[]);
  useEffect(()=>{
@@ -99,6 +106,7 @@ export default function Explorer(){
   {regionSync.filter(r=>r.status==='running').map(r=><span key={r.regionId}>Actualizando {r.name}: {r.pagesDone}/{r.pageCount} páginas</span>)}
   {regionSync.filter(r=>r.status==='error').slice(0,2).map(r=><span className="market-sync-error" key={r.regionId}>Error en {r.name}: {r.error}</span>)}
   <small>Las oportunidades se calculan con el último lote regional completo. Si aún no hay datos, el worker está preparando los mercados.</small>
+  <small>Rutas: {routeEngine?.ready?`mapa oficial SDE local (${fmt(routeEngine.systems)} sistemas y ${fmt(routeEngine.connections)} conexiones)`:'esperando el mapa SDE; respaldo ESI temporal'}.</small>
 </div>
 <div className="market-connection-status">
  <span className={apiState==='online'?'market-online':apiState==='error'?'market-offline':'market-checking'}>API local: {apiState==='online'?'conectada':apiState==='error'?'sin conexión':'comprobando...'}</span>
@@ -114,6 +122,7 @@ export default function Explorer(){
  </div>}
  {error&&<div className="opp-error"><b>No se pudo completar la búsqueda:</b> {error}. Comprueba ESI o los registros del contenedor API.</div>}{data?.coverage&&<div className="market-search-coverage">
   <strong><Route size={14}/> Cobertura de búsqueda ampliada</strong>
+  {data.cache&&<span>{data.cache.hit?'⚡ Resultado reutilizado desde Redis':'Análisis nuevo sobre PostgreSQL'}</span>}
   <span>{data.coverage.uniqueItems} productos candidatos · {data.coverage.candidatePairs} comparaciones preseleccionadas · {data.diagnostics?.pairsAnalyzed??0} verificadas con órdenes reales</span>
   {data.coverage.truncated&&<small>El mercado ofrece más posibilidades que las {data.coverage.limit} combinaciones preseleccionadas. Los resultados están ordenados por beneficio estimado y no garantizan cubrir todas las oportunidades.</small>}
  </div>}
