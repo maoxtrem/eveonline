@@ -85,14 +85,15 @@ type StationTradeCandidate={
  typeId:number;name:string;volume:number;targetRegionId:number;targetRegion:string;
  targetLocationId:string;targetSystemId:number;potential:number;
 };
-async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:number,regionIds:number[],capital:number,capacity:number,tax:number,limit:number){
+async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:number,regionIds:number[],capital:number,capacity:number,tax:number,limit:number,maxSnapshotAgeMinutes:number){
   const perType=Math.max(24,Math.min(1024,Number(process.env.MARKET_TARGETS_PER_ITEM??128)||128));
   const r=await query<StationTradeCandidate>(`
    WITH offers AS (
      SELECT s.type_id,s.location_id,s.system_id,s.best_ask,s.ask_volume,
        i.name,i.volume_m3
      FROM market_order_summary s JOIN item_types i ON i.type_id=s.type_id
-     JOIN market_region_sync sr ON sr.region_id=s.region_id AND sr.last_success_at IS NOT NULL
+     JOIN market_region_sync sr ON sr.region_id=s.region_id
+       AND sr.last_success_at>now()-($9::int * interval '1 minute')
      WHERE s.region_id=$1 AND s.location_id=$2 AND s.best_ask>0 AND s.ask_volume>0
        AND s.best_ask<=$4 AND i.volume_m3>0 AND i.volume_m3<=$5
    ), candidates AS (
@@ -107,7 +108,8 @@ async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:num
            FLOOR($5::numeric/o.volume_m3)) *
            (t.best_bid*(1-$6::numeric)-o.best_ask)) AS potential
        FROM market_order_summary t
-       JOIN market_region_sync tr ON tr.region_id=t.region_id AND tr.last_success_at IS NOT NULL
+       JOIN market_region_sync tr ON tr.region_id=t.region_id
+         AND tr.last_success_at>now()-($9::int * interval '1 minute')
        WHERE t.type_id=o.type_id AND t.region_id=ANY($3::integer[])
          AND t.location_id<>o.location_id AND t.location_id<1000000000
          AND t.best_bid>o.best_ask/(1-$6::numeric) AND t.bid_volume>0
@@ -115,7 +117,7 @@ async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:num
      ) t JOIN market_regions mr ON mr.region_id=t.region_id
    )
    SELECT * FROM candidates WHERE potential>0 ORDER BY potential DESC LIMIT $7
-  `,[sourceRegionId,sourceLocationId,regionIds,capital,capacity,tax,limit+1,perType]);
+  `,[sourceRegionId,sourceLocationId,regionIds,capital,capacity,tax,limit+1,perType,maxSnapshotAgeMinutes]);
   return {candidates:r.rows.slice(0,limit),truncated:r.rows.length>limit,perType};
 }
 async function explorerTypes(originRegionId=10000002,originStationId=jitaStationId) {
@@ -588,7 +590,8 @@ app.get('/api/explorer', async (req) => {
       regionIds:regions.map(r=>r.regionId).sort((a,b)=>a-b),
       candidates:process.env.MARKET_SCAN_CANDIDATES??'6000',
       perType:process.env.MARKET_TARGETS_PER_ITEM??'128',
-      maxResults:process.env.MARKET_MAX_RESULTS??'750'};
+      maxResults:process.env.MARKET_MAX_RESULTS??'750',
+      maxAge:process.env.MARKET_MAX_SNAPSHOT_AGE_MINUTES??'180'};
     const cacheKey='evemi:scan:v3:'+snapshotToken+':'+
       createHash('sha256').update(JSON.stringify(keyParams)).digest('hex');
     const cacheHit=await readCache<any>(cacheKey);
@@ -600,7 +603,8 @@ app.get('/api/explorer', async (req) => {
     }
     const candidateLimit=Math.max(100,Math.min(20000,Number(process.env.MARKET_SCAN_CANDIDATES??6000)||6000));
     const regionIds=regions.map(r=>r.regionId);
-    const shortlisted=await stationTradeCandidates(originHub.regionId,originHub.stationId,regionIds,params.capital,params.capacity,params.salesTax,candidateLimit);
+    const maxSnapshotAgeMinutes=Math.max(30,Math.min(1440,Number(process.env.MARKET_MAX_SNAPSHOT_AGE_MINUTES??180)||180));
+    const shortlisted=await stationTradeCandidates(originHub.regionId,originHub.stationId,regionIds,params.capital,params.capacity,params.salesTax,candidateLimit,maxSnapshotAgeMinutes);
     const candidates=shortlisted.candidates;
     diagnostics.itemsAnalyzed=new Set(candidates.map(c=>c.typeId)).size;
     updateScan(scanId,{stage:`Evaluando ${candidates.length} combinaciones de estaciones`,itemsPlanned:candidates.length});
@@ -681,6 +685,7 @@ app.get('/api/explorer', async (req) => {
     diagnostics.notes.push(`Preselección SQL: ${candidates.length} pares de órdenes de estaciones, ${diagnostics.itemsAnalyzed} artículos distintos.`);
     diagnostics.notes.push(`Se analizaron hasta ${shortlisted.perType} estaciones compradoras por producto; pueden existir más.`);
     if(shortlisted.truncated)diagnostics.notes.push(`El análisis alcanzó el límite configurable de ${candidateLimit} combinaciones; pueden existir más.`);
+    diagnostics.notes.push('Los mercados con más de '+maxSnapshotAgeMinutes+' minutos sin una sincronización completa quedan excluidos para evitar oportunidades obsoletas.');
     diagnostics.notes.push('Las órdenes se extraen de la última sincronización completa de cada región, sin actualizar ESI al pulsar Buscar.');
     updateScan(scanId,{state:'complete',stage:'Análisis amplio completado',analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,finishedAt:new Date().toISOString()});
     const response={generatedAt:new Date().toISOString(),
