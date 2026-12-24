@@ -3,6 +3,7 @@ import { Copy, Filter, LoaderCircle, RefreshCw, Route, X } from 'lucide-react';
 import { marketCategorySpanish } from './market-category-es';
 import './explorer.css';
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001'; const fmt=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(n));
+const fmtVolume=(n:number|undefined|null)=>n==null||!Number.isFinite(Number(n))?'—':new Intl.NumberFormat('es-CO',{minimumFractionDigits:0,maximumFractionDigits:5}).format(Number(n));
 export default function Explorer(){
  const [capital,setCapital]=useState('1000000');
  const [capacity,setCapacity]=useState('50');
@@ -81,7 +82,7 @@ export default function Explorer(){
    finally{if(timer)clearInterval(timer);setLoading(false);void checkConnections()}
  };
  const rows=useMemo(()=>[...(data?.opportunities??[])].filter(o=>o.netProfit>0).sort((a,b)=>sort==='margin'?b.margin-a.margin:sort==='jumps'?a.jumps-b.jumps:b.netProfit-a.netProfit),[data,sort]);
- const copy=()=>selected&&navigator.clipboard?.writeText(`COMPRA Y VENTA: ${selected.name}\nCATEGORÍA: ${category.map(c=>marketCategorySpanish(c.name)).join(' > ')||'No disponible'}\n1. COMPRA ${fmt(selected.quantity)} unidades en ${selected.sourceStation} (${selected.sourceSystem}) a ${fmt(selected.buyPrice)} ISK/unidad. Inversión: ${fmt(selected.investment)} ISK.\n2. TRANSPORTA hasta ${selected.targetStation} (${selected.targetSystem}), ${selected.jumps} saltos.\n3. ${selected.strategy==='order'?'PUBLICA ORDEN DE VENTA':'VENDE A COMPRADORES'} a ${fmt(selected.sellPrice)} ISK/unidad. Ingresos: ${fmt(selected.revenue)} ISK.\nRESULTADO ESTIMADO: ${fmt(selected.netProfit)} ISK después de impuestos y del transporte configurado.\n${Number(selected.transportCost)===0?'Transporte no incluido.':''} Los precios pueden cambiar.`);
+ const copy=()=>selected&&navigator.clipboard?.writeText(`COMPRA Y VENTA: ${selected.name}\nVOLUMEN POR UNIDAD: ${fmtVolume(Number(selected.volumeM3)/Number(selected.quantity))} m³\nVOLUMEN TOTAL: ${fmtVolume(selected.volumeM3)} m³ para ${fmt(selected.quantity)} unidades\nCATEGORÍA: ${category.map(c=>marketCategorySpanish(c.name)).join(' > ')||'No disponible'}\n1. COMPRA ${fmt(selected.quantity)} unidades en ${selected.sourceStation} (${selected.sourceSystem}) a ${fmt(selected.buyPrice)} ISK/unidad. Inversión: ${fmt(selected.investment)} ISK.\n2. TRANSPORTA hasta ${selected.targetStation} (${selected.targetSystem}), ${selected.jumps} saltos.\n3. ${selected.strategy==='order'?'PUBLICA ORDEN DE VENTA':'VENDE A COMPRADORES'} a ${fmt(selected.sellPrice)} ISK/unidad. Ingresos: ${fmt(selected.revenue)} ISK.\nRESULTADO ESTIMADO: ${fmt(selected.netProfit)} ISK después de impuestos y del transporte configurado.\n${Number(selected.transportCost)===0?'Transporte no incluido.':''} Los precios pueden cambiar.`);
  return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">BUSCADOR DE OPORTUNIDADES / EVE ONLINE</p><h1>¿Qué puedo comprar aquí y vender con ganancia?</h1><p className="subhead">Indica la estación donde estás y EVEMI buscará compradores rentables en los mercados sincronizados.</p></div><button className="sync" onClick={run} disabled={loading}><RefreshCw size={15}/>{loading?'BUSCANDO...':'ACTUALIZAR ANÁLISIS'}</button></div>
  <div className="market-origin-station market-origin-primary">
    <div className="market-station-entry">
@@ -135,6 +136,9 @@ function Detail({item,copy,close,category,categoryLoading}:{item:any;copy:()=>vo
  const jumps=Number(item.jumps)||0;
  const perJump=jumps>0?profit/jumps:null;
  const roi=Number(item.margin)||0;
+ const totalVolume=Number(item.volumeM3);
+ const unitVolume=Number(item.quantity)>0?totalVolume/Number(item.quantity):NaN;
+ const knownVolume=Number.isFinite(totalVolume)&&totalVolume>0&&Number.isFinite(unitVolume);
  const positive=profit>0;
  const estimatedOrder=item.strategy==='order'||item.realizable===false;
  const verdict=!positive?'No conviene con estos precios':jumps===0?'Oportunidad local: revisa las órdenes':perJump!==null&&perJump<50000?'Ganancia baja para la distancia':'Ganancia potencial: revisa el tiempo y el riesgo';
@@ -148,8 +152,12 @@ function Detail({item,copy,close,category,categoryLoading}:{item:any;copy:()=>vo
      <div><small>RESULTADO ESTIMADO</small><strong>{profit>0?'+':''}{fmt(profit)} ISK</strong><span>{verdict}</span></div>
      <div className="trade-verdict-metrics"><span>Retorno: <b>{roi.toFixed(1)}%</b></span><span>Distancia: <b>{jumps} saltos</b></span><span>Por salto: <b>{perJump===null?'Mismo sistema':`${fmt(perJump)} ISK`}</b></span></div>
    </div>
+   <div className="trade-cargo-summary">
+     <div><small>VOLUMEN POR UNIDAD</small><strong>{knownVolume?`${fmtVolume(unitVolume)} m³`:'No disponible'}</strong></div>
+     <div><small>VOLUMEN TOTAL DE LA COMPRA</small><strong>{knownVolume?`${fmtVolume(totalVolume)} m³`:'No disponible'}</strong><span>{fmt(item.quantity)} unidades × {knownVolume?fmtVolume(unitVolume):'—'} m³</span></div>
+   </div>
    <div className="trade-instructions">
-     <div className="trade-step"><span className="trade-step-number">1</span><div><small>COMPRA</small><h3>{fmt(item.quantity)} unidades de {item.name}</h3><p>En <b>{item.sourceStation}</b> ({item.sourceSystem}).</p><p>Precio medio: <strong>{fmt(item.buyPrice)} ISK por unidad</strong>. Inversión: <strong>{fmt(item.investment)} ISK</strong>.</p></div></div>
+     <div className="trade-step"><span className="trade-step-number">1</span><div><small>COMPRA</small><h3>{fmt(item.quantity)} unidades de {item.name}</h3><p>En <b>{item.sourceStation}</b> ({item.sourceSystem}).</p><p>Precio medio: <strong>{fmt(item.buyPrice)} ISK por unidad</strong>. Inversión: <strong>{fmt(item.investment)} ISK</strong>.</p>{knownVolume&&<p>Espacio necesario en bodega: <strong>{fmtVolume(totalVolume)} m³</strong> ({fmtVolume(unitVolume)} m³ por unidad).</p>}</div></div>
      <div className="trade-step"><span className="trade-step-number">2</span><div><small>TRANSPORTA</small><h3>Viaja a {item.targetSystem}</h3><p>Destino: <b>{item.targetStation}</b>.</p><p>Distancia de la ruta calculada: <strong>{jumps} saltos</strong>.</p></div></div>
      <div className="trade-step"><span className="trade-step-number">3</span><div><small>VENDE</small><h3>{estimatedOrder?'Publica una orden de venta':'Vende a las órdenes de compra existentes'}</h3><p>En <b>{item.targetStation}</b> ({item.targetSystem}).</p><p>Precio medio estimado: <strong>{fmt(item.sellPrice)} ISK por unidad</strong>. Ingreso total: <strong>{fmt(item.revenue)} ISK</strong>.</p></div></div>
    </div>
