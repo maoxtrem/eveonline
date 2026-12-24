@@ -75,3 +75,18 @@ test('applies configured transport costs to profit',()=>{
  assert.equal(trade.transportCost,20);
  assert.equal(trade.netProfit,100-20-3.6-20);
 });
+
+test('a trade can look profitable with maximum Accounting but lose money at base tax',()=>{
+ const source=[ask(1,95,1)],target=[bid(2,100,1)];
+ const noSkill=tradeDepth(34,'Test',source,target,origin,destination,config({tax:0.075}));
+ const trained=tradeDepth(34,'Test',source,target,origin,destination,config({tax:0.03375}));
+ assert.equal(noSkill.netProfit,-2.5);
+ assert.ok(trained.netProfit>0);
+});
+
+test('a large wallet does not override a 50 m3 general cargo hold',()=>{
+ const trade=tradeDepth(34,'Test',[ask(1,1,1000)],[bid(2,2,1000)],
+   origin,destination,config({capital:1_000_000,capacity:50,volume:3}));
+ assert.equal(trade.quantity,16);
+ assert.equal(trade.volumeM3,48);
+});
