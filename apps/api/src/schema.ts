@@ -75,6 +75,27 @@ export async function ensureSchema(){
     CREATE INDEX IF NOT EXISTS market_order_summary_target
       ON market_order_summary(type_id,region_id,best_bid) WHERE best_bid IS NOT NULL;
     CREATE INDEX IF NOT EXISTS market_order_summary_rank_bid ON market_order_summary(type_id,best_bid DESC) WHERE best_bid IS NOT NULL;
+    -- Reuse expensive security-checked routes across scans and API restarts.
+    CREATE TABLE IF NOT EXISTS market_secure_routes (
+      origin_system_id INTEGER NOT NULL,
+      destination_system_id INTEGER NOT NULL,
+      jumps INTEGER NOT NULL,
+      high_sec BOOLEAN NOT NULL,
+      minimum_security DOUBLE PRECISION NOT NULL,
+      systems INTEGER[] NOT NULL,
+      checked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY(origin_system_id,destination_system_id)
+    );
+    -- Covering indexes for price discovery and depth verification.
+    CREATE INDEX IF NOT EXISTS market_orders_station_asks
+      ON market_orders(region_id,location_id,type_id,price ASC)
+      INCLUDE (volume_remain,min_volume,system_id) WHERE is_buy_order=false;
+    CREATE INDEX IF NOT EXISTS market_orders_station_bids
+      ON market_orders(region_id,location_id,type_id,price DESC)
+      INCLUDE (volume_remain,min_volume,system_id) WHERE is_buy_order=true;
+    CREATE INDEX IF NOT EXISTS market_order_summary_bids_cross_region
+      ON market_order_summary(type_id,best_bid DESC,region_id,location_id)
+      INCLUDE (bid_volume,system_id) WHERE best_bid IS NOT NULL AND bid_volume>0;
     CREATE TABLE IF NOT EXISTS market_region_sync (
       region_id INTEGER PRIMARY KEY REFERENCES market_regions(region_id),
       status TEXT NOT NULL DEFAULT 'pending',
