@@ -1,4 +1,14 @@
 services:
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   database:
     image: postgres:17-alpine
     environment:
@@ -20,6 +30,11 @@ services:
     environment:
       DATABASE_URL: postgres://eve:eve@database:5432/eve_market
       API_PORT: 3001
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_ENABLED: "true"
+      MARKET_SCAN_CANDIDATES: "12000"
+      MARKET_TARGETS_PER_ITEM: "128"
       WEB_ORIGIN: http://localhost:3000
       ESI_BASE_URL: https://esi.evetech.net/latest
       ESI_USER_AGENT: EVE-Market-Intelligence/0.1 (local development)
@@ -35,6 +50,7 @@ services:
       start_period: 20s
     depends_on:
       database: { condition: service_healthy }
+      redis: { condition: service_healthy }
 
   worker:
     image: node:24-alpine
