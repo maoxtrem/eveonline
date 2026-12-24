@@ -90,3 +90,12 @@ test('a large wallet does not override a 50 m3 general cargo hold',()=>{
  assert.equal(trade.quantity,16);
  assert.equal(trade.volumeM3,48);
 });
+
+test('does not sacrifice a profitable smaller sale to an expensive minimum-volume buyer',()=>{
+ const source=[ask(1,10,2),ask(2,45,3)];
+ const destinationOrders=[bid(3,40,5,5),bid(4,35,2,1)];
+ const trade=tradeDepth(34,'Test',source,destinationOrders,origin,destination,config({tax:0}));
+ assert.equal(trade.quantity,2);
+ assert.equal(trade.sellPrice,35);
+ assert.equal(trade.netProfit,50);
+});
