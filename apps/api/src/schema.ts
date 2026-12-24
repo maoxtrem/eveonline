@@ -40,6 +40,7 @@ export async function ensureSchema(){
     );
     ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS duration INTEGER;
     ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS order_range TEXT;
+    ALTER TABLE market_orders ADD COLUMN IF NOT EXISTS min_volume INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX IF NOT EXISTS market_orders_lookup ON market_orders(type_id, region_id, is_buy_order, price);
     CREATE INDEX IF NOT EXISTS market_orders_region_location ON market_orders(region_id, location_id, type_id, is_buy_order);
     CREATE TABLE IF NOT EXISTS market_history (
@@ -73,6 +74,7 @@ export async function ensureSchema(){
       ON market_order_summary(region_id,location_id,type_id) WHERE best_ask IS NOT NULL;
     CREATE INDEX IF NOT EXISTS market_order_summary_target
       ON market_order_summary(type_id,region_id,best_bid) WHERE best_bid IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS market_order_summary_rank_bid ON market_order_summary(type_id,best_bid DESC) WHERE best_bid IS NOT NULL;
     CREATE TABLE IF NOT EXISTS market_region_sync (
       region_id INTEGER PRIMARY KEY REFERENCES market_regions(region_id),
       status TEXT NOT NULL DEFAULT 'pending',
@@ -91,6 +93,7 @@ export async function ensureSchema(){
     );
     ALTER TABLE market_order_stage ADD COLUMN IF NOT EXISTS duration INTEGER;
     ALTER TABLE market_order_stage ADD COLUMN IF NOT EXISTS order_range TEXT;
+    ALTER TABLE market_order_stage ADD COLUMN IF NOT EXISTS min_volume INTEGER NOT NULL DEFAULT 1;
     CREATE INDEX IF NOT EXISTS market_order_stage_region ON market_order_stage(run_id,region_id);
   `);
   for(const r of MARKET_REGIONS){
