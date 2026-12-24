@@ -107,7 +107,7 @@ async function stationTradeCandidates(sourceRegionId:number,sourceLocationId:num
        FROM market_order_summary t
        JOIN market_region_sync tr ON tr.region_id=t.region_id AND tr.last_success_at IS NOT NULL
        WHERE t.type_id=o.type_id AND t.region_id=ANY($3::integer[])
-         AND t.location_id<>o.location_id
+         AND t.location_id<>o.location_id AND t.location_id<1000000000
          AND t.best_bid>o.best_ask/(1-$6::numeric) AND t.bid_volume>0
        ORDER BY potential DESC LIMIT $8
      ) t JOIN market_regions mr ON mr.region_id=t.region_id
@@ -134,6 +134,43 @@ async function explorerTypes(originRegionId=10000002,originStationId=jitaStation
       return {typeId:id,name:t.name}}catch{return null}}));
     return [...seeds,...newTypes.filter((x):x is {typeId:number;name:string}=>x!==null)].slice(0,60);
   }catch{return seeds}
+}
+// Resolve many NPC station / solar-system names with one ESI bulk request per
+// 500 identifiers, then persist them. No per-result ESI requests during scans.
+async function marketNames(stationIds:number[],systemIds:number[]){
+  const stations=[...new Set(stationIds.filter(id=>id>0&&id<1_000_000_000))];
+  const systems=[...new Set(systemIds.filter(id=>id>0))];
+  const names=new Map<number,string>();
+  const [a,b]=await Promise.all([
+    query<{id:string;name:string}>('SELECT location_id::text AS id,name FROM market_location_names WHERE location_id=ANY($1::bigint[])',[stations]),
+    query<{id:number;name:string}>('SELECT system_id AS id,name FROM market_system_names WHERE system_id=ANY($1::integer[])',[systems])
+  ]);
+  for(const n of [...a.rows,...b.rows])names.set(Number(n.id),n.name);
+  const missing=[...new Set([...stations,...systems])].filter(id=>!names.has(id));
+  const base=process.env.ESI_BASE_URL??'https://esi.evetech.net/latest';
+  for(let i=0;i<missing.length;i+=500){
+    const chunk=missing.slice(i,i+500);
+    try{
+      const response=await fetch(`${base}/universe/names/`,{
+        method:'POST',signal:AbortSignal.timeout(9000),
+        headers:{'Content-Type':'application/json','X-Compatibility-Date':process.env.ESI_COMPATIBILITY_DATE??'2025-12-16',
+          'User-Agent':process.env.ESI_USER_AGENT??'EVE-Market-Intelligence/1.0'},
+        body:JSON.stringify(chunk)
+      });
+      if(!response.ok)continue;
+      const received=await response.json() as Array<{id:number;name:string}>;
+      const npc=received.filter(x=>x.id>=60_000_000&&x.id<1_000_000_000);
+      const solar=received.filter(x=>systems.includes(x.id));
+      for(const item of received)names.set(item.id,item.name);
+      if(npc.length)await query(`INSERT INTO market_location_names(location_id,name)
+        SELECT id,name FROM jsonb_to_recordset($1::jsonb) AS r(id bigint,name text)
+        ON CONFLICT(location_id) DO NOTHING`,[JSON.stringify(npc)]);
+      if(solar.length)await query(`INSERT INTO market_system_names(system_id,name)
+        SELECT id,name FROM jsonb_to_recordset($1::jsonb) AS r(id integer,name text)
+        ON CONFLICT(system_id) DO NOTHING`,[JSON.stringify(solar)]);
+    }catch(e){app.log.warn({err:e},'Market name bulk lookup skipped')}
+  }
+  return names;
 }
 async function publicStationName(locationId: number | null) {
   if (!locationId || locationId >= 1_000_000_000) return null;
@@ -610,10 +647,6 @@ app.get('/api/explorer', async (req) => {
     const sourceName=await query<{name:string}>('SELECT name FROM market_regions WHERE region_id=$1',[originHub.regionId]);
     const sourceRegionName=sourceName.rows[0]?.name??'Región de origen';
     const routePromises=new Map<number,ReturnType<typeof secureRouteBetween>>();
-    const stationNames=new Map<number,Promise<string|null>>();
-    const systemNames=new Map<number,Promise<string|null>>();
-    const resolveStation=(id:number)=>{if(!stationNames.has(id))stationNames.set(id,publicStationName(id));return stationNames.get(id)!};
-    const resolveSystem=(id:number)=>{if(!systemNames.has(id))systemNames.set(id,publicSystemName(id));return systemNames.get(id)!};
     const resolveRoute=(systemId:number)=>{if(!routePromises.has(systemId))routePromises.set(systemId,secureRouteBetween(originHub.systemId,systemId));return routePromises.get(systemId)!};
     const batchSize=90;
     const sqlColumns=`o.order_id,o.type_id,o.region_id,o.system_id,o.location_id,o.is_buy_order,
@@ -657,11 +690,11 @@ app.get('/api/explorer', async (req) => {
         const margin=trade.investment?netProfit/trade.investment*100:0;
         if(netProfit<=0||netProfit<params.minProfit||margin<params.minMargin){diagnostics.excluded.filters++;return}
         diagnostics.positive++;
-        const [targetStation,targetSystem]=await Promise.all([resolveStation(destId),resolveSystem(c.targetSystemId)]);
         results.push({...trade,jumps:route.jumps,transportCost,netProfit,margin,route,
           sourceRegion:sourceRegionName,targetRegion:c.targetRegion,
-          sourceStation:originHub.name,sourceSystem:await resolveSystem(originHub.systemId)??`System ${originHub.systemId}`,
-          targetStation:targetStation??`Location ${destId}`,targetSystem:targetSystem??`System ${c.targetSystemId}`,
+          sourceStation:originHub.name,sourceSystem:`System ${originHub.systemId}`,
+          targetStation:`Location ${destId}`,targetSystem:`System ${c.targetSystemId}`,
+          targetSystemId:c.targetSystemId,
           routeUpdatedAt:new Date().toISOString(),updatedAt:new Date().toISOString(),
           strategy:'immediate',realizable:true,
           note:'Oferta de venta de la estación de origen y órdenes de compra de la estación de destino; verifica disponibilidad y volumen mínimo antes de viajar.'});
@@ -672,6 +705,19 @@ app.get('/api/explorer', async (req) => {
         analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,fetchedBooks:(Math.floor(start/batchSize)+1)*2});
     }
     diagnostics.returned=results.length;
+    // Evaluate all candidates, but only transmit the best results to the browser.
+    const maxResults=Math.max(100,Math.min(2000,Number(process.env.MARKET_MAX_RESULTS??750)||750));
+    const ranked=results.sort((a,b)=>b.netProfit-a.netProfit).slice(0,maxResults);
+    const names=await marketNames(ranked.map(v=>Number(v.targetLocation)),[
+      originHub.systemId,...ranked.map(v=>Number(v.targetSystemId))
+    ]);
+    for(const trade of ranked){
+      trade.sourceSystem=names.get(originHub.systemId)??trade.sourceSystem;
+      trade.targetStation=names.get(Number(trade.targetLocation))??trade.targetStation;
+      trade.targetSystem=names.get(Number(trade.targetSystemId))??trade.targetSystem;
+      delete trade.targetSystemId;
+    }
+    diagnostics.notes.push(`Se muestran las ${ranked.length} operaciones más rentables de ${results.length} detectadas.`);
     diagnostics.notes.push(`Preselección SQL: ${candidates.length} pares de órdenes de estaciones, ${diagnostics.itemsAnalyzed} artículos distintos.`);
     diagnostics.notes.push(`Se analizaron hasta ${shortlisted.perType} estaciones compradoras por producto; pueden existir más.`);
     if(shortlisted.truncated)diagnostics.notes.push(`El análisis alcanzó el límite configurable de ${candidateLimit} combinaciones; pueden existir más.`);
@@ -679,8 +725,8 @@ app.get('/api/explorer', async (req) => {
     updateScan(scanId,{state:'complete',stage:'Análisis amplio completado',analyzedPairs:diagnostics.pairsAnalyzed,found:results.length,finishedAt:new Date().toISOString()});
     const response={generatedAt:new Date().toISOString(),
       source:{stationId:originHub.stationId,station:originHub.name},filters:params,
-      opportunities:results.sort((a,b)=>b.netProfit-a.netProfit),diagnostics,
-      coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit},
+      opportunities:ranked,diagnostics,
+      coverage:{candidatePairs:candidates.length,uniqueItems:diagnostics.itemsAnalyzed,truncated:shortlisted.truncated,limit:candidateLimit,found:results.length,returned:ranked.length,maxResults},
       warnings:['Los datos provienen del último lote regional sincronizado; consulta las órdenes en el juego antes de operar.',
         'No incluye el transporte si el coste por salto está configurado en cero.']};
     await writeCache(cacheKey,response,120);
