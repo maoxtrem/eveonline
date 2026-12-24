@@ -1,5 +1,5 @@
 // Pure, deterministic depth matcher for immediately executable market orders.
-export function tradeDepth(typeId:number,name:string,sourceOrders:any[],targetOrders:any[],sourceLocation:number,targetLocation:number,options:{capital:number;units:number;strategy:string;tax:number;broker:number;transportPerJump:number;jumps:number;volume:number;capacity:number}){
+function matchTradeDepth(typeId:number,name:string,sourceOrders:any[],targetOrders:any[],sourceLocation:number,targetLocation:number,options:{capital:number;units:number;strategy:string;tax:number;broker:number;transportPerJump:number;jumps:number;volume:number;capacity:number}){
   const asks=sourceOrders.filter(o=>!o.is_buy_order&&Number(o.location_id)===sourceLocation)
     .map(o=>({...o,left:Number(o.volume_remain)}))
     .filter(o=>o.left>0&&Number(o.price)>0).sort((a,b)=>Number(a.price)-Number(b.price));
@@ -67,3 +67,42 @@ export function tradeDepth(typeId:number,name:string,sourceOrders:any[],targetOr
   return best;
 }
 
+
+/**
+ * Buyer minimums create a non-greedy choice: fulfilling the highest bid may
+ * require buying expensive inventory, while selling fewer units to a lower bid
+ * yields a larger net profit. Compare bounded alternative buyer selections.
+ *
+ * This isn't a full exhaustive subset search; the bounded alternative set
+ * avoids making large regional scans disproportionately expensive.
+ */
+export function tradeDepth(...args:Parameters<typeof matchTradeDepth>){
+ const [,,,,,targetLocation,options]=args;
+ const base=matchTradeDepth(...args);
+ if(options.strategy!=='immediate')return base;
+ const [, , ,targetOrders]=args;
+ const constrained=targetOrders
+   .filter(o=>Boolean(o.is_buy_order)&&Number(o.location_id)===targetLocation
+      &&Number(o.volume_remain)>0&&Number(o.min_volume??1)>1)
+   .sort((a,b)=>Number(b.price)-Number(a.price));
+ // Most buy orders have a minimum of one. Explore alternatives only when
+ // a constrained buyer could force an expensive fill.
+ if(!constrained.length)return base;
+ const relevant=constrained.slice(0,4);
+ let best=base;
+ const evaluate=(excluded:Set<string>)=>{
+  const filtered=targetOrders.filter(o=>!excluded.has(String(o.order_id)));
+  const candidate=matchTradeDepth(...([
+   args[0],args[1],args[2],filtered,args[4],args[5],args[6]
+  ] as Parameters<typeof matchTradeDepth>));
+  if(candidate&&(!best||candidate.netProfit>best.netProfit))best=candidate;
+ };
+ for(const order of relevant)evaluate(new Set([String(order.order_id)]));
+ // Two competing minimums can block a smaller profitable order.
+ for(let i=0;i<Math.min(3,relevant.length);i++){
+  for(let j=i+1;j<Math.min(3,relevant.length);j++){
+   evaluate(new Set([String(relevant[i].order_id),String(relevant[j].order_id)]));
+  }
+ }
+ return best;
+}
