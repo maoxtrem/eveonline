@@ -326,6 +326,23 @@ app.get('/api/market/categories',async(req)=>{
    ORDER BY g.name`,[parentId??null]);
  return {categories:result.rows};
 });
+// Market-group navigation for the trade guide, resolved from the synchronized SDE catalog.
+app.get('/api/market/item-category/:typeId',async(req)=>{
+ const typeId=z.coerce.number().int().positive().parse((req.params as {typeId:string}).typeId);
+ const type=await query<{name:string;marketGroupId:number|null}>(`
+   SELECT name,market_group_id AS "marketGroupId" FROM item_types WHERE type_id=$1`,[typeId]);
+ const groupId=type.rows[0]?.marketGroupId;
+ if(!groupId)return {typeId,name:type.rows[0]?.name??null,breadcrumb:[]};
+ const found=await query<{groupId:number;name:string;parentGroupId:number|null;depth:number}>(`
+   WITH RECURSIVE trail AS (
+     SELECT group_id,name,parent_group_id,0 AS depth FROM market_groups WHERE group_id=$1
+     UNION ALL
+     SELECT g.group_id,g.name,g.parent_group_id,t.depth+1 FROM market_groups g
+     JOIN trail t ON g.group_id=t.parent_group_id WHERE t.depth<15
+   ) SELECT group_id AS "groupId",name,parent_group_id AS "parentGroupId",depth
+     FROM trail ORDER BY depth DESC`,[groupId]);
+ return {typeId,name:type.rows[0]?.name??null,breadcrumb:found.rows};
+});
 app.get('/api/market/catalog',async(req)=>{
  const p=z.object({groupId:z.coerce.number().int().optional(),q:z.string().trim().max(100).optional(),
    limit:z.coerce.number().int().min(1).max(100).default(40),offset:z.coerce.number().int().min(0).default(0)}).parse(req.query);
