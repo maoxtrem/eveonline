@@ -6,7 +6,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/trade-depth.test.ts",
+    "test": "tsx --test src/*.test.ts",
     "migrate": "tsx src/migrate.ts",
     "worker": "tsx src/worker.ts"
   },
