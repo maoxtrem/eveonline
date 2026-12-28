@@ -6,23 +6,24 @@ let status:SyncStatus={state:'idle',processed:0,imported:0,updatedAt:new Date().
 let current:Promise<void>|null=null;
 
 function normalize(record:any){
-  const id=Number(record.typeID??record.typeId??record.type_id);
+  const id=Number(record.typeID??record.typeId??record.type_id??record._key);
   const raw=record.name??record.typeName;
   const name=typeof raw==='string'?raw:(raw?.en??raw?.en_US??raw?.['en-us']??null);
   const groupId=Number(record.groupID??record.groupId??record.group_id);
   const marketId=Number(record.marketGroupID??record.marketGroupId??record.market_group_id);
   const volume=Number(record.packagedVolume??record.volume??0);
+  const packagedVolumeVerified=Number(record.packagedVolume)>0&&Number.isFinite(Number(record.packagedVolume));
   if(!Number.isSafeInteger(id)||id<=0||typeof name!=='string'||!name.trim()||!Number.isInteger(marketId)||marketId<=0)return null;
-  return {id,name:name.trim(),groupId:Number.isInteger(groupId)?groupId:null,marketId,volume:volume>0&&Number.isFinite(volume)?volume:null};
+  return {id,name:name.trim(),groupId:Number.isInteger(groupId)?groupId:null,marketId,volume:volume>0&&Number.isFinite(volume)?volume:null,packagedVolumeVerified};
 }
 async function save(batch:ReturnType<typeof normalize>[]){
   const rows=batch.filter((r):r is NonNullable<typeof r>=>r!==null);
   if(!rows.length)return;
-  const ids=rows.map(x=>x.id),names=rows.map(x=>x.name),groups=rows.map(x=>x.groupId),markets=rows.map(x=>x.marketId),volumes=rows.map(x=>x.volume);
-  await query(`INSERT INTO item_types(type_id,name,group_id,market_group_id,volume_m3)
-    SELECT * FROM UNNEST($1::integer[],$2::text[],$3::integer[],$4::integer[],$5::float8[])
-    ON CONFLICT(type_id) DO UPDATE SET name=excluded.name,group_id=excluded.group_id,market_group_id=excluded.market_group_id,volume_m3=excluded.volume_m3,updated_at=now()`,
-    [ids,names,groups,markets,volumes]);
+  const ids=rows.map(x=>x.id),names=rows.map(x=>x.name),groups=rows.map(x=>x.groupId),markets=rows.map(x=>x.marketId),volumes=rows.map(x=>x.volume),packaged=rows.map(x=>x.packagedVolumeVerified);
+  await query(`INSERT INTO item_types(type_id,name,group_id,market_group_id,volume_m3,packaged_volume_verified)
+    SELECT * FROM UNNEST($1::integer[],$2::text[],$3::integer[],$4::integer[],$5::float8[],$6::boolean[])
+    ON CONFLICT(type_id) DO UPDATE SET name=excluded.name,group_id=excluded.group_id,market_group_id=excluded.market_group_id,volume_m3=excluded.volume_m3,packaged_volume_verified=excluded.packaged_volume_verified,updated_at=now()`,
+    [ids,names,groups,markets,volumes,packaged]);
   status.imported+=rows.length;
 }
 
