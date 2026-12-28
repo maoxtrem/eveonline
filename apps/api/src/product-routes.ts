@@ -70,7 +70,14 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
     const stored=await readCache<any>(cacheKey);
     if(stored)return {...stored,cacheHit:true};
 
-    const requested=Math.min(1200,Math.max(300,p.limit*25));
+    const graphReady=await query<{ready:boolean}>(`
+      SELECT EXISTS(SELECT 1 FROM eve_universe_graph_status WHERE id=1
+        AND system_count>=5000 AND link_count>=8000) AS ready`);
+    // Avoid 1,200 ESI route lookups before the SDE graph has been downloaded.
+    // Larger searches become available automatically once local routing is ready.
+    const requested=graphReady.rows[0]?.ready
+      ?Math.min(1200,Math.max(300,p.limit*25))
+      :Math.min(100,Math.max(50,p.limit*5));
     // Source asks and destination bids must be in *public station* order books.
     // Summary prices give an optimistic upper bound, not an executable quote.
     const shortlist=await query<Candidate>(`
@@ -196,6 +203,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       excluded:{depth:rejectedDepth,security:rejectedSecurity},
       snapshotAt:new Date().toISOString(),
       warnings:[
+        ...(!graphReady.rows[0]?.ready?['El mapa local SDE todavía no está disponible: se ha reducido la búsqueda para no sobrecargar ESI con consultas de ruta.']:[]),
         'Órdenes públicas de estaciones únicamente; estructuras privadas y rangos de compra regionales no están incluidos.',
         'La ruta high-sec cubre tanto la recogida como la entrega; high-sec no significa riesgo cero.',
         'Precio y disponibilidad pueden variar. No se incluye el coste real de combustible, tiempo ni riesgo salvo el coste por salto configurado.',
