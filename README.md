@@ -258,3 +258,40 @@ ubicación; estimar ISK/hora incluyendo velocidad de nave; tener en cuenta
 probabilidad y volumen histórico de venta; permitir seguimiento de órdenes,
 costes de transporte e itinerarios con varias compras y entregas. Estas mejoras no
 están implementadas y deben evaluarse con datos reales.
+
+### Ampliación y optimización de búsqueda por producto
+
+El aviso «Se alcanzó el límite de preselección» indica que todavía existen
+parejas de estaciones que NO se han analizado. No significa que el producto
+no tenga más compradores ni que las rutas mostradas sean las óptimas.
+
+El módulo permite ahora tres profundidades:
+
+| Modo | Límite de parejas | Compradores por estación vendedora |
+| --- | ---: | ---: |
+| Rápida | 1.200 | 24 |
+| Amplia | 5.000 | 64 |
+| Profunda | 12.000 | 128 |
+
+La selección por **menos saltos** prioriza sistemas de recogida próximos al
+piloto desde la propia consulta PostgreSQL. La selección **ISK/salto**
+pondera las ganancias teóricas por distancia de recogida. El algoritmo
+ordena las rutas verificadas (ambos tramos) según el criterio elegido
+ANTES de elegir cuáles resultados devolver al navegador. Por tanto, ya
+no se limita a ordenar un subconjunto de 50 resultados preseleccionados
+por ganancia. Sigue siendo heurístico: no garantiza el óptimo global.
+
+Cuando el mapa SDE local está disponible, se genera una única tabla de
+distancias high-sec desde la ubicación actual y PostgreSQL descarta
+orígenes/destinos inaccesibles antes de consultar órdenes completas.
+Cada libro de órdenes por estación se recupera una sola vez durante cada
+búsqueda, aunque aparezca en múltiples pares. Los mercados se consultan
+desde PostgreSQL, no desde ESI por operación. Redis conserva una respuesta
+durante 90 segundos mientras no cambien las generaciones sincronizadas.
+
+**Degradación segura:** antes de la primera importación del mapa high-sec,
+el análisis se limita a 100 parejas y utiliza rutas ESI validadas. Cuando
+el worker publica el mapa SDE, la búsqueda amplia y profunda se habilita
+automáticamente. Incluso la búsqueda profunda sigue limitada por número
+de parejas, compradores por vendedor, regiones sincronizadas y
+accesibilidad de órdenes de estación.
