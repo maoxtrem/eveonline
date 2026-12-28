@@ -108,6 +108,77 @@ async function syncRegion(regionId:number,period:number){
   }
 }
 
+// Refresh only the market orders for one product in one region. The worker
+// serializes these jobs with full-region publication, so neither transaction
+// can overwrite the other. A failed ESI request leaves the old data intact.
+async function syncProduct(regionId:number,typeId:number):Promise<number>{
+  const runId=randomUUID();
+  let count=0;
+  try{
+    const response=await fetch(`${BASE}/markets/${regionId}/orders/?order_type=all&type_id=${typeId}`,{
+      headers:{'User-Agent':USER_AGENT,'X-Compatibility-Date':COMPAT},
+      signal:AbortSignal.timeout(TIMEOUT_MS)
+    });
+    if(!response.ok)throw new Error(`ESI targeted market ${regionId}/${typeId}: HTTP ${response.status}`);
+    const orders=await response.json() as EsiOrder[];
+    if(!Array.isArray(orders))throw new Error('Invalid targeted market payload');
+    // Some ESI versions return one page for type_id; never partially publish
+    // if the result indicates there are more pages.
+    const pages=Number(response.headers.get('x-pages')??1);
+    if(pages>1)throw new Error('Targeted market response has multiple pages; refusing incomplete snapshot');
+    if(orders.some(o=>Number(o.type_id)!==typeId))
+      throw new Error('Targeted market response contains another product');
+    count=await stage(runId,regionId,orders);
+    const client=await pool.connect();
+    try{
+      await client.query('BEGIN');
+      await client.query('DELETE FROM market_orders WHERE region_id=$1 AND type_id=$2',[regionId,typeId]);
+      await client.query(`INSERT INTO market_orders(order_id,type_id,region_id,system_id,location_id,is_buy_order,
+        price,volume_remain,issued,duration,order_range,min_volume,fetched_at)
+        SELECT order_id,type_id,region_id,system_id,location_id,is_buy_order,
+          price,volume_remain,issued,duration,order_range,min_volume,now()
+        FROM market_order_stage WHERE run_id=$1`,[runId]);
+      await client.query('DELETE FROM market_order_summary WHERE region_id=$1 AND type_id=$2',[regionId,typeId]);
+      await client.query(`INSERT INTO market_order_summary
+        (region_id,type_id,location_id,system_id,best_ask,best_bid,ask_volume,bid_volume,updated_at)
+        SELECT region_id,type_id,location_id,MAX(system_id),
+          MIN(price) FILTER (WHERE NOT is_buy_order),
+          MAX(price) FILTER (WHERE is_buy_order),
+          COALESCE(SUM(volume_remain) FILTER (WHERE NOT is_buy_order),0),
+          COALESCE(SUM(volume_remain) FILTER (WHERE is_buy_order),0),now()
+        FROM market_orders WHERE region_id=$1 AND type_id=$2
+        GROUP BY region_id,type_id,location_id`,[regionId,typeId]);
+      await client.query(`INSERT INTO market_product_sync(region_id,type_id,refreshed_at,orders_count)
+        VALUES($1,$2,now(),$3) ON CONFLICT(region_id,type_id)
+        DO UPDATE SET refreshed_at=excluded.refreshed_at,orders_count=excluded.orders_count`,[regionId,typeId,count]);
+      // Bump region update generation for caches; DON'T change last_success_at:
+      // this was NOT a complete regional refresh.
+      await client.query('UPDATE market_region_sync SET updated_at=now() WHERE region_id=$1',[regionId]);
+      await client.query('COMMIT');
+    }catch(e){await client.query('ROLLBACK');throw e}
+    finally{client.release()}
+    return count;
+  }finally{
+    await query('DELETE FROM market_order_stage WHERE run_id=$1',[runId]);
+  }
+}
+
+async function runProductRefresh(id:string,typeId:number,sourceRegionId:number,targetRegionId:number){
+  try{
+    const source=await syncProduct(sourceRegionId,typeId);
+    const target=targetRegionId===sourceRegionId?source:await syncProduct(targetRegionId,typeId);
+    await query(`UPDATE market_product_refresh_jobs
+      SET status='completed',completed_at=now(),source_orders=$2,target_orders=$3,error=null
+      WHERE id=$1`,[id,source,target]);
+    console.log(JSON.stringify({event:'product-refresh-completed',id,typeId,sourceRegionId,targetRegionId,source,target}));
+  }catch(err){
+    const message=err instanceof Error?err.message:String(err);
+    await query(`UPDATE market_product_refresh_jobs
+      SET status='failed',completed_at=now(),error=$2 WHERE id=$1`,[id,message.slice(0,450)]);
+    console.error(JSON.stringify({event:'product-refresh-failed',id,typeId,message}));
+  }
+}
+
 async function main(){
   process.on('SIGTERM',()=>{stopping=true});
   process.on('SIGINT',()=>{stopping=true});
@@ -117,6 +188,8 @@ async function main(){
   await query(`UPDATE market_region_sync SET status='pending',pages_done=0,
     next_sync_at=now(),last_error='Previous download interrupted'
     WHERE status='running'`);
+  await query(`UPDATE market_product_refresh_jobs
+    SET status='queued',started_at=null WHERE status='running'`);
   console.log('Market worker started');
   let lastCatalogCheck=0;
   let lastGraphCheck=0;
@@ -134,6 +207,17 @@ async function main(){
       try{
         startCatalogSync();
       }catch(err){console.error('Catalog sync startup:',err)}
+    }
+    const pending=await query<{id:string;typeId:number;sourceRegionId:number;targetRegionId:number}>(`
+      UPDATE market_product_refresh_jobs SET status='running',started_at=now(),error=null
+      WHERE id=(SELECT id FROM market_product_refresh_jobs WHERE status='queued'
+        ORDER BY requested_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING id,type_id AS "typeId",source_region_id AS "sourceRegionId",
+        target_region_id AS "targetRegionId"`);
+    if(pending.rows[0]){
+      const job=pending.rows[0];
+      await runProductRefresh(job.id,job.typeId,job.sourceRegionId,job.targetRegionId);
+      continue;
     }
     const next=await query<{region_id:number}>(`SELECT region_id FROM market_region_sync
       WHERE next_sync_at IS NULL OR next_sync_at<=now()
