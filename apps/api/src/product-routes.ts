@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { query } from './db.js';
 import { tradeDepth } from './trade-depth.js';
 import { readCache, writeCache } from './redis-cache.js';
@@ -18,6 +18,59 @@ type Candidate={
 };
 
 export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
+  app.post('/api/product-routes/refresh',async(req,reply)=>{
+    const p=z.object({
+      typeId:z.number().int().positive(),
+      sourceRegionId:z.number().int().positive(),
+      targetRegionId:z.number().int().positive()
+    }).parse(req.body);
+    const valid=await query<{id:number}>(`
+      SELECT region_id AS id FROM market_regions
+      WHERE region_id=ANY($1::integer[])`,[[p.sourceRegionId,p.targetRegionId]]);
+    const expected=new Set([p.sourceRegionId,p.targetRegionId]);
+    if(valid.rows.length!==expected.size)throw app.httpErrors.badRequest('Regiones no sincronizadas');
+    const item=await query('SELECT 1 FROM item_types WHERE type_id=$1',[p.typeId]);
+    if(!item.rows.length)throw app.httpErrors.badRequest('Producto desconocido');
+    // ESI may cache type-specific order books for several minutes; prevent
+    // accidental repeated refreshes from consuming the shared ESI budget.
+    const recent=await query<{id:string;status:string;requestedAt:string}>(`
+      SELECT id,status,requested_at AS "requestedAt"
+      FROM market_product_refresh_jobs
+      WHERE type_id=$1 AND source_region_id=$2 AND target_region_id=$3
+        AND (status IN ('queued','running') OR requested_at>now()-interval '90 seconds')
+      ORDER BY requested_at DESC LIMIT 1`,
+      [p.typeId,p.sourceRegionId,p.targetRegionId]);
+    if(recent.rows[0]){
+      reply.code(202);return {id:recent.rows[0].id,status:recent.rows[0].status,reused:true};
+    }
+    const id=randomUUID();
+    const inserted=await query<{id:string}>(`
+      INSERT INTO market_product_refresh_jobs(id,type_id,source_region_id,target_region_id)
+      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id`,
+      [id,p.typeId,p.sourceRegionId,p.targetRegionId]);
+    if(!inserted.rows[0]){
+      const active=await query<{id:string;status:string}>(`
+        SELECT id,status FROM market_product_refresh_jobs WHERE type_id=$1
+        AND source_region_id=$2 AND target_region_id=$3
+        AND status IN ('queued','running') ORDER BY requested_at DESC LIMIT 1`,
+        [p.typeId,p.sourceRegionId,p.targetRegionId]);
+      reply.code(202);return {id:active.rows[0]?.id,status:active.rows[0]?.status??'queued',reused:true};
+    }
+    reply.code(202);
+    return {id,status:'queued',reused:false};
+  });
+
+  app.get('/api/product-routes/refresh/:id',async(req)=>{
+    const {id}=z.object({id:z.string().uuid()}).parse(req.params);
+    const found=await query<{id:string;status:string;requestedAt:string;startedAt:string|null;completedAt:string|null;sourceOrders:number|null;targetOrders:number|null;error:string|null}>(`
+      SELECT id,status,requested_at AS "requestedAt",started_at AS "startedAt",
+        completed_at AS "completedAt",source_orders AS "sourceOrders",
+        target_orders AS "targetOrders",error
+      FROM market_product_refresh_jobs WHERE id=$1`,[id]);
+    if(!found.rows[0])throw app.httpErrors.notFound('Solicitud no encontrada');
+    return found.rows[0];
+  });
+
   // Location is a *solar system*, not necessarily a station selling merchandise.
   // Exact station matches also work and resolve to the system of that station.
   app.get('/api/product-routes/locations',async(req)=>{
@@ -67,8 +120,13 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
 
     // Every query is tied to completed regional snapshots and user parameters.
     const gens=await query<{regionId:number;generation:string}>(`
-      SELECT region_id AS "regionId",last_success_at::text AS generation
-      FROM market_region_sync WHERE last_success_at IS NOT NULL ORDER BY region_id`);
+      SELECT r.region_id AS "regionId",
+        r.last_success_at::text AS generation,
+        r.updated_at::text AS "updatedAt",
+        ps.refreshed_at::text AS "productUpdatedAt"
+      FROM market_region_sync r
+      LEFT JOIN market_product_sync ps ON ps.region_id=r.region_id AND ps.type_id=$1
+      WHERE r.last_success_at IS NOT NULL ORDER BY r.region_id`,[p.typeId]);
     const hash=createHash('sha256').update(JSON.stringify({p,gens:gens.rows})).digest('hex');
     const cacheKey='evemi:product-route:v2:'+hash;
     const stored=await readCache<any>(cacheKey);
@@ -95,7 +153,10 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
           pd.jumps AS pickup_jumps
         FROM market_order_summary s
         JOIN market_region_sync r ON r.region_id=s.region_id
-          AND r.last_success_at>now()-interval '180 minutes'
+          AND (r.last_success_at>now()-interval '180 minutes'
+          OR EXISTS(SELECT 1 FROM market_product_sync ps
+            WHERE ps.region_id=r.region_id AND ps.type_id=$1
+              AND ps.refreshed_at>now()-interval '180 minutes'))
         LEFT JOIN pickup_distances pd ON pd.system_id=s.system_id
         WHERE s.type_id=$1 AND s.best_ask>0 AND s.best_ask<=$2 AND s.ask_volume>0
           AND s.location_id BETWEEN 60000000 AND 999999999
@@ -112,7 +173,10 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
             FLOOR($3::numeric/$5::numeric))*
             (t.best_bid*(1-$4::numeric)-a.best_ask)) AS potential
           FROM market_order_summary t JOIN market_region_sync r
-            ON r.region_id=t.region_id AND r.last_success_at>now()-interval '180 minutes'
+            ON r.region_id=t.region_id AND (r.last_success_at>now()-interval '180 minutes'
+          OR EXISTS(SELECT 1 FROM market_product_sync ps
+            WHERE ps.region_id=r.region_id AND ps.type_id=$1
+              AND ps.refreshed_at>now()-interval '180 minutes'))
           WHERE t.type_id=a.type_id AND t.best_bid>a.best_ask/(1-$4::numeric)
             AND t.bid_volume>0 AND t.location_id<>a.location_id
             AND ($9::boolean=false OR t.system_id=ANY($7::integer[]))
@@ -249,8 +313,13 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       ]};
     // Do not persist a mixed snapshot if the worker updated a region mid-scan.
     const end=await query<{regionId:number;generation:string}>(`
-      SELECT region_id AS "regionId",last_success_at::text AS generation
-      FROM market_region_sync WHERE last_success_at IS NOT NULL ORDER BY region_id`);
+      SELECT r.region_id AS "regionId",
+        r.last_success_at::text AS generation,
+        r.updated_at::text AS "updatedAt",
+        ps.refreshed_at::text AS "productUpdatedAt"
+      FROM market_region_sync r
+      LEFT JOIN market_product_sync ps ON ps.region_id=r.region_id AND ps.type_id=$1
+      WHERE r.last_success_at IS NOT NULL ORDER BY r.region_id`,[p.typeId]);
     if(JSON.stringify(end.rows)===JSON.stringify(gens.rows))
       await writeCache(cacheKey,result,90);
     else result.warnings.unshift('Un mercado cambió durante el cálculo: verifica las órdenes antes de operar.');
