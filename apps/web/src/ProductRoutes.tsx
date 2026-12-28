@@ -117,6 +117,13 @@ export default function ProductRoutes(){
   }catch(e){setError(e instanceof Error?e.message:String(e))}
   finally{setPending(false)}
  };
+ // Selecting an item or a current location starts the analysis automatically.
+ // A manual search button remains available after changing capital or cargo.
+ useEffect(()=>{
+  if(selected&&location&&Number(capital)>0&&Number(capacity)>0)void search();
+ // Intentionally re-run only for a new item/location, not on every keystroke.
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[selected?.typeId,location?.systemId]);
  const sorted=[...(answer?.opportunities??[])].sort((a,b)=>
   sort==='jumps'?a.totalJumps-b.totalJumps||b.netProfit-a.netProfit:
   sort==='perJump'?b.profitPerJump-a.profitPerJump:b.netProfit-a.netProfit);
