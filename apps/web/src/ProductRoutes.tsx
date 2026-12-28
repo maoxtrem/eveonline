@@ -5,7 +5,7 @@ import './product-routes.css';
 
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001';
 type Category={groupId:number;name:string;directItems:number};
-type Product={typeId:number;name:string;volumeM3:number|null};
+type Product={typeId:number;name:string;volumeM3:number|null;packagedVolumeVerified?:boolean};
 type Location={systemId:number;stationId?:string;name:string;kind:'system'|'station'};
 type Opportunity={
  sourceLocation:number;targetLocation:number;sourceRegionId:number;targetRegionId:number;sourceStation:string;targetStation:string;
@@ -61,7 +61,7 @@ function CategoryBranch({category,level,onSelect,selectedId}:{category:Category;
  </div>;
 }
 
-export default function ProductRoutes(){
+export default function ProductRoutes({shipOnly=false}:{shipOnly?:boolean}={}){
  const [categories,setCategories]=useState<Category[]>([]);
  const [term,setTerm]=useState('');
  const [products,setProducts]=useState<Product[]>([]);
@@ -81,17 +81,17 @@ export default function ProductRoutes(){
  const [error,setError]=useState('');
  useEffect(()=>{
   void json<{categories:Category[]}>(`${API}/api/market/categories`)
-   .then(d=>setCategories(d.categories)).catch(e=>setError(String(e)));
- },[]);
+   .then(d=>setCategories(shipOnly?d.categories.filter(c=>/^(ships|naves)$/i.test(c.name)):d.categories)).catch(e=>setError(String(e)));
+ },[shipOnly]);
  useEffect(()=>{
   if(!term.trim()){setProducts([]);return}
   const controller=new AbortController();
   const timeout=setTimeout(()=>{
-   void json<{items:Product[]}>(`${API}/api/market/catalog?q=${encodeURIComponent(term)}&limit=100`,controller.signal)
+   void json<{items:Product[]}>(`${API}/${shipOnly?'ships/catalog':'market/catalog'}?q=${encodeURIComponent(term)}&limit=100`,controller.signal)
     .then(d=>setProducts(d.items)).catch(()=>{if(!controller.signal.aborted)setProducts([])});
   },300);
   return()=>{clearTimeout(timeout);controller.abort()};
- },[term]);
+ },[term,shipOnly]);
  useEffect(()=>{
   if(location||locationText.trim().length<2){setLocations([]);return}
   const controller=new AbortController();
@@ -148,7 +148,7 @@ export default function ProductRoutes(){
    const args=new URLSearchParams({
     typeId:String(selected.typeId),originSystemId:String(location.systemId),
     capital,capacity,salesTax:String(.075*(1-.11*Number(accounting))),
-    transportPerJump:costPerJump,limit:'50',depth,ranking:sort
+    transportPerJump:costPerJump,limit:'50',depth,ranking:sort,...(shipOnly?{shipOnly:'1'}:{})
    });
    setAnswer(await json<Answer>(`${API}/api/product-routes/search?${args}`));
   }catch(e){setError(e instanceof Error?e.message:String(e))}
@@ -167,22 +167,23 @@ export default function ProductRoutes(){
   sort==='security'?b.minimumSecurity-a.minimumSecurity||a.totalJumps-b.totalJumps:b.netProfit-a.netProfit);
  return <div className="product-routes">
   <div className="pr-intro"><p className="eyebrow">COMERCIO / RUTAS POR PRODUCTO</p>
-   <h1>¿Dónde comprarlo y dónde venderlo?</h1>
-   <p>Selecciona un producto y tu ubicación actual. EVEMI calculará el viaje de ida a recogerlo y el trayecto hasta el comprador, usando rutas completamente high-sec.</p>
+   <h1>{shipOnly?'Transporte y comercio de naves':'¿Dónde comprarlo y dónde venderlo?'}</h1>
+   <p>{shipOnly?'Compara naves empaquetadas, verifica qué cabe en tu bodega y encuentra dónde comprarlas y revenderlas por rutas high-sec. Se utilizan los mismos datos y el mismo motor de EVEMI.':'Selecciona un producto y tu ubicación actual. EVEMI calculará el viaje de ida a recogerlo y el trayecto hasta el comprador, usando rutas completamente high-sec.'}</p>
   </div>
   <div className="pr-layout">
    <section className="pr-catalog">
-    <h2><Package size={17}/> Catálogo por categorías</h2>
+    <h2><Package size={17}/> {shipOnly?'Naves por categorías':'Catálogo por categorías'}</h2>
     <label className="pr-search"><Search size={15}/><input value={term} placeholder="Buscar por nombre..." onChange={e=>setTerm(e.target.value)}/></label>
     <div className="pr-tree">
      {term.trim()?products.map(item=><button className={selected?.typeId===item.typeId?'pr-item chosen':'pr-item'} type="button" key={item.typeId} onClick={()=>choose(item)}><img alt="" src={`https://images.evetech.net/types/${item.typeId}/icon?size=32`}/>{item.name}</button>)
        :categories.map(c=><CategoryBranch key={c.groupId} category={c} level={0} onSelect={choose} selectedId={selected?.typeId??null}/>)}
-     {term.trim()&&!products.length&&<small>No se encontraron productos en el catálogo sincronizado.</small>}
+     {term.trim()&&!products.length&&<small>No se encontraron {shipOnly?'naves':'productos'} en el catálogo sincronizado.</small>}
     </div>
    </section>
    <section className="pr-content">
+    {shipOnly&&<p className="pr-ship-notice">Solo naves empaquetadas. La venta requiere una orden compradora vigente; no se incluyen naves ensambladas ni transporte en bahías de mantenimiento.</p>}
     <div className="pr-selected">
-     {selected?<><img src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`} alt=""/><div><small>ARTÍCULO SELECCIONADO</small><h2>{selected.name}</h2><span>Volumen unitario: {selected.volumeM3?vol(Number(selected.volumeM3))+' m³':'Desconocido'}</span></div></>
+     {selected?<><img src={`https://images.evetech.net/types/${selected.typeId}/icon?size=64`} alt=""/><div><small>ARTÍCULO SELECCIONADO</small><h2>{selected.name}</h2><span>{shipOnly?'Volumen empaquetado registrado':'Volumen unitario'}: {selected.volumeM3?vol(Number(selected.volumeM3))+' m³':'Desconocido'}</span></div></>
        :<div><h2>Selecciona un artículo del catálogo</h2><p>La búsqueda utiliza las órdenes públicas ya sincronizadas en PostgreSQL.</p></div>}
     </div>
     <div className="pr-filters">
@@ -192,7 +193,7 @@ export default function ProductRoutes(){
       {!location&&locations.length>0&&<div className="pr-location-results">{locations.map((x,i)=><button type="button" key={x.kind+String(x.systemId)+String(x.stationId??i)} onClick={()=>{setLocation(x);setLocationText(x.name);setLocations([])}}><MapPin size={13}/>{x.name}<small>{x.kind==='station'?'Estación':'Sistema'}</small></button>)}</div>}
      </label>
      <label>CAPITAL (ISK)<input type="number" min="1" value={capital} onChange={e=>setCapital(e.target.value)}/></label>
-     <label>BODEGA (m³)<input type="number" min="0.001" step="any" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
+     <label>{shipOnly?'BODEGA PARA NAVES EMPAQUETADAS (m³)':'BODEGA (m³)'}<input type="number" min="0.001" step="any" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
      <label>ACCOUNTING<select value={accounting} onChange={e=>setAccounting(e.target.value)}>{[0,1,2,3,4,5].map(x=><option key={x} value={x}>Nivel {x} · {(7.5*(1-.11*x)).toFixed(3)} %</option>)}</select></label>
      <label>COSTE POR SALTO (ISK)<input type="number" min="0" value={costPerJump} onChange={e=>setCostPerJump(e.target.value)}/></label>
      <label>ALCANCE DE BÚSQUEDA<select value={depth} onChange={e=>{setDepth(e.target.value as 'quick'|'wide'|'deep');setAnswer(null)}}><option value="quick">Rápida · hasta 1.200 parejas</option><option value="wide">Amplia · hasta 5.000 parejas</option><option value="deep">Profunda · hasta 12.000 parejas</option></select></label>
@@ -208,6 +209,7 @@ export default function ProductRoutes(){
      {!sorted.length&&<div className="pr-empty">No se encontraron operaciones rentables con esas condiciones y rutas high-sec. Comprueba que el producto tenga órdenes y que la capacidad permita transportarlo.</div>}
      {sorted.map((o,i)=><article key={o.sourceLocation+'-'+o.targetLocation} className="pr-result">
       <div className="pr-result-top"><strong>Ruta {i+1}</strong><b>+{money(o.netProfit)} ISK</b><span>{o.totalJumps} saltos · {money(o.profitPerJump)} ISK/salto</span></div>
+      {shipOnly&&<p className="pr-ship-result">{money(o.quantity)} nave(s) empaquetada(s) · {vol(o.volumeM3)} m³ · {money(o.netProfit/Math.max(1,o.volumeM3))} ISK/m³ · comprobar volumen y precio antes de viajar.</p>
       <div className="pr-complete-action">
        <button type="button" disabled={Boolean(refreshJob&&['queued','running'].includes(refreshJob.status))}
         onClick={()=>void completeRoute(o)}>
