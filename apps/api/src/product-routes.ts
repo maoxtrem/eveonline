@@ -114,6 +114,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
             ON r.region_id=t.region_id AND r.last_success_at>now()-interval '180 minutes'
           WHERE t.type_id=a.type_id AND t.best_bid>a.best_ask/(1-$4::numeric)
             AND t.bid_volume>0 AND t.location_id<>a.location_id
+            AND ($9::boolean=false OR t.system_id=ANY($7::integer[]))
             AND t.location_id BETWEEN 60000000 AND 999999999
           ORDER BY potential DESC LIMIT $10
         ) b
