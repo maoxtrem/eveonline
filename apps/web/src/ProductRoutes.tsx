@@ -16,7 +16,7 @@ type Opportunity={
 };
 type Answer={item:{name:string;volume:number};origin:{name:string};
  opportunities:Opportunity[];evaluated:number;totalCandidates:number;totalProfitable:number;
- truncated:boolean;cacheHit:boolean;warnings:string[];coverage?:{mode:string;rank:string;limit:number;perSource:number;localRouting:boolean;reachablePickupSystems:number|null}};
+ truncated:boolean;cacheHit:boolean;warnings:string[];coverage?:{mode:string;rank:string;limit:number;perSource:number;localRouting:boolean;reachablePickupSystems:number|null};performance?:{elapsedMs:number;shortlistMs:number;bookQueries:number;uniqueSourceBooks:number;uniqueDestinationBooks:number}};
 const money=(n:number)=>new Intl.NumberFormat('es-CO',{maximumFractionDigits:0}).format(n);
 const vol=(n:number)=>new Intl.NumberFormat('es-CO',{maximumFractionDigits:4}).format(n);
 async function json<T>(url:string,signal?:AbortSignal):Promise<T>{
@@ -165,7 +165,7 @@ export default function ProductRoutes(){
     {error&&<p className="pr-alert">{error}</p>}
     {pending&&<div className="pr-empty">Calculando compras, ventas y saltos con órdenes reales…</div>}
     {!pending&&answer&&<>
-     <div className="pr-summary"><strong>{answer.opportunities.length} rutas mostradas</strong><span>{answer.evaluated} parejas evaluadas · {answer.totalProfitable} rentables y seguras</span><span>{answer.cacheHit?'Caché de mercado':'Cálculo nuevo'}</span></div>
+     <div className="pr-summary"><strong>{answer.opportunities.length} rutas mostradas</strong><span>{answer.evaluated} parejas evaluadas · {answer.totalProfitable} rentables y seguras</span><span>{answer.cacheHit?'Caché de mercado':'Cálculo nuevo'}</span>{answer.performance&&<span>{(answer.performance.elapsedMs/1000).toFixed(1)} s calculados · {answer.performance.bookQueries} consultas a libros de órdenes</span>}</div>
      {answer.truncated&&<p className="pr-alert">La búsqueda {depth==='deep'?'profunda':depth==='wide'?'amplia':'rápida'} llegó a su límite de {money(answer.coverage?.limit??answer.totalCandidates)} parejas. Se muestran las mejores oportunidades evaluadas según el orden elegido; puedes aumentar el alcance para explorar más estaciones. No se garantiza cobertura exhaustiva.</p>}
      {answer.coverage&&<p className="pr-coverage">Preselección: hasta {answer.coverage.perSource} compradores por estación vendedora · {answer.coverage.localRouting?'Rutas calculadas localmente desde el mapa SDE':'Respaldo ESI (alcance reducido)'} · {answer.coverage.reachablePickupSystems??'—'} sistemas high-sec alcanzables.</p>}
      <div className="pr-sort"><label>Priorizar en la búsqueda <select value={sort} onChange={e=>{setSort(e.target.value);setAnswer(null)}}><option value="profit">Mayor ganancia neta</option><option value="jumps">Menos saltos en total</option><option value="perJump">Mayor ISK por salto</option><option value="security">Mayor seguridad mínima</option></select></label></div>
