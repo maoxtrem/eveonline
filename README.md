@@ -359,3 +359,51 @@ No se promete compatibilidad Alpha de las naves que se compran o transportan;
 vender una nave no exige poder pilotarla. Las restricciones de carga,
 precio, impuestos, alcance de órdenes y datos regionales siguen las mismas
 limitaciones del módulo de rutas individuales.
+
+## EVEMI AI — análisis opcional después de Buscar ganancias
+
+La búsqueda manual sigue intacta. Después de ejecutar **Buscar ganancias**,
+el botón **Analizar con IA** envía hasta 12 oportunidades seleccionadas a
+`POST /api/intelligence/analyze`. El backend consulta en PostgreSQL las órdenes
+de compra existentes en otras estaciones, verifica cantidad completa,
+mínimos de compra y rutas high-sec. Calcula posibles ganancias alternativas
+tras impuestos, y compone un resumen pequeño para el modelo local.
+No realiza nuevas llamadas al mercado ESI, ni descarga órdenes, ni juega automáticamente.
+
+La respuesta contiene `findings` (puntuación determinista, otros compradores,
+precio alternativo y ruta), `interpretation` (razonamiento) y
+`provider` (`ollama` o `rules`). Si el modelo no está disponible,
+la recomendación matemática permanece operativa sin ralentizar la búsqueda
+normal. El análisis solo se ejecuta al pulsar el botón; no se realiza durante
+los escaneos de mercado.
+
+### GPU NVIDIA + Ollama 7B con Docker Compose
+
+El servicio `ollama` usa `gpus: all`, almacenamiento persistente y red
+privada del Compose (sin exponer el puerto 11434 al host). Usa por defecto
+`qwen2.5:7b`, configurable con `OLLAMA_MODEL`. El primer arranque
+descarga varios GB de pesos en `ollama_models`.
+
+En Arch Linux instala y configura **NVIDIA Container Toolkit** para Docker y
+verifica que el daemon tenga acceso a la GPU. Ejecuta desde la raíz:
+
+```bash
+docker compose up -d ollama
+docker compose run --rm ollama-init
+docker compose up -d --build --force-recreate api web
+docker compose exec ollama ollama list
+docker compose exec ollama nvidia-smi
+```
+
+Si `nvidia-smi` no existe dentro de la imagen Ollama, valida la GPU con
+`docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`
+desde el host y consulta los logs de `docker compose logs ollama`.
+Se recomienda al menos 8 GB de VRAM libre para usar el 7B cuantizado con
+margen de memoria (puede variar con contexto y carga). No se requiere
+una clave API externa para Ollama.
+
+Estado: `GET /api/intelligence/status` (modelo instalado/conectividad).
+El botón y la API funcionan aunque Ollama esté detenido, utilizando reglas
+deterministas; confirma siempre las órdenes y rutas antes de operar.
+El plan B supone venta inmediata de TODA la cantidad en otra estación
+y no suma el transporte nuevo a los ISK proyectados.
