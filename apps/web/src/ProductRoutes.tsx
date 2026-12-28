@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Folder, MapPin, Package, Route, Search, ShieldCheck, LoaderCircle } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, MapPin, Package, Route, Search, ShieldCheck, LoaderCircle, CheckCheck, RefreshCw } from 'lucide-react';
 import { marketCategorySpanish } from './market-category-es';
 import './product-routes.css';
 
@@ -8,7 +8,7 @@ type Category={groupId:number;name:string;directItems:number};
 type Product={typeId:number;name:string;volumeM3:number|null};
 type Location={systemId:number;stationId?:string;name:string;kind:'system'|'station'};
 type Opportunity={
- sourceLocation:number;targetLocation:number;sourceStation:string;targetStation:string;
+ sourceLocation:number;targetLocation:number;sourceRegionId:number;targetRegionId:number;sourceStation:string;targetStation:string;
  sourceSystem:string;targetSystem:string;pickupJumps:number;deliveryJumps:number;
  totalJumps:number;minimumSecurity:number;quantity:number;volumeM3:number;
  investment:number;buyPrice:number;sellPrice:number;fees:number;netProfit:number;
@@ -32,6 +32,7 @@ function CategoryBranch({category,level,onSelect,selectedId}:{category:Category;
  const [offset,setOffset]=useState(0);
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState('');
+ const [refreshJob,setRefreshJob]=useState<{id:string;typeId:number;sourceRegionId:number;targetRegionId:number;status:string;error?:string|null}|null>(null);
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();
@@ -102,6 +103,41 @@ export default function ProductRoutes(){
  },[locationText,location]);
 
  const choose=(item:Product)=>{setSelected(item);setAnswer(null);setError('')};
+ const completeRoute=async(o:Opportunity)=>{
+  if(!selected||refreshJob&&['queued','running'].includes(refreshJob.status))return;
+  try{
+   const response=await fetch(`${API}/api/product-routes/refresh`,{
+     method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({typeId:selected.typeId,sourceRegionId:o.sourceRegionId,targetRegionId:o.targetRegionId})
+   });
+   const data=await response.json();
+   if(!response.ok)throw new Error(data.message??'No se pudo solicitar la sincronización');
+   setRefreshJob({id:data.id,status:data.status,typeId:selected.typeId,
+     sourceRegionId:o.sourceRegionId,targetRegionId:o.targetRegionId});
+  }catch(e){setError(e instanceof Error?e.message:String(e))}
+ };
+ useEffect(()=>{
+  if(!refreshJob||!['queued','running'].includes(refreshJob.status))return;
+  let active=true;
+  const poll=async()=>{
+   try{
+    const data=await json<{status:string;error?:string|null}>(`${API}/api/product-routes/refresh/${refreshJob.id}`);
+    if(!active)return;
+    setRefreshJob(old=>old?.id===refreshJob.id?{...old,status:data.status,error:data.error}:old);
+   }catch(e){if(active)setError(e instanceof Error?e.message:String(e))}
+  };
+  void poll();const timer=setInterval(()=>void poll(),2500);
+  return()=>{active=false;clearInterval(timer)};
+ },[refreshJob?.id,refreshJob?.status]);
+ useEffect(()=>{
+  if(refreshJob?.status!=='completed'&&refreshJob?.status!=='failed')return;
+  if(refreshJob.status==='completed')void search();
+  else setError(refreshJob.error??'No se pudo actualizar el producto');
+  const timer=setTimeout(()=>setRefreshJob(null),4500);
+  return()=>clearTimeout(timer);
+ // Only react to terminal job status; do not retrigger when filters change.
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[refreshJob?.id,refreshJob?.status]);
  const search=async()=>{
   if(!selected||!location)return;
   if(!(Number(capital)>0&&Number(capacity)>0&&Number(costPerJump)>=0)){
@@ -172,6 +208,21 @@ export default function ProductRoutes(){
      {!sorted.length&&<div className="pr-empty">No se encontraron operaciones rentables con esas condiciones y rutas high-sec. Comprueba que el producto tenga órdenes y que la capacidad permita transportarlo.</div>}
      {sorted.map((o,i)=><article key={o.sourceLocation+'-'+o.targetLocation} className="pr-result">
       <div className="pr-result-top"><strong>Ruta {i+1}</strong><b>+{money(o.netProfit)} ISK</b><span>{o.totalJumps} saltos · {money(o.profitPerJump)} ISK/salto</span></div>
+      <div className="pr-complete-action">
+       <button type="button" disabled={Boolean(refreshJob&&['queued','running'].includes(refreshJob.status))}
+        onClick={()=>void completeRoute(o)}>
+        {refreshJob?.sourceRegionId===o.sourceRegionId&&refreshJob?.targetRegionId===o.targetRegionId
+          ?refreshJob.status==='completed'?<CheckCheck size={15}/>:<RefreshCw size={15}/>
+          :<CheckCheck size={15}/>}
+        {refreshJob?.sourceRegionId===o.sourceRegionId&&refreshJob?.targetRegionId===o.targetRegionId
+         ?refreshJob.status==='queued'?'Actualización pendiente'
+          :refreshJob.status==='running'?'Sincronizando producto…'
+          :refreshJob.status==='completed'?'Actualizado'
+          :refreshJob.status==='failed'?'Error al actualizar':'Ruta terminada'
+         :'Ruta terminada'}
+       </button>
+       <small>Actualiza únicamente este producto en las regiones de compra y venta.</small>
+      </div>
       <div className="pr-route-legs">
        <div><small>0 · UBICACIÓN ACTUAL</small><strong>{location?.name??answer.origin.name}</strong></div>
        <div className="pr-leg"><Route size={15}/><b>{o.pickupJumps} saltos para recoger</b><small>High-sec</small></div>
