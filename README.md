@@ -379,28 +379,42 @@ los escaneos de mercado.
 
 ### GPU NVIDIA + Ollama 7B con Docker Compose
 
-El servicio `ollama` usa `gpus: all`, almacenamiento persistente y red
-privada del Compose (sin exponer el puerto 11434 al host). Usa por defecto
-`qwen2.5:7b`, configurable con `OLLAMA_MODEL`. El primer arranque
-descarga varios GB de pesos en `ollama_models`.
+El servicio `ollama` usa `gpus: all` y red privada de Compose (sin exponer
+el puerto 11434 al host). El modelo predeterminado es `qwen2.5:7b`,
+configurable mediante `OLLAMA_MODEL`. Como ya está instalado en Arch Linux,
+**no se descarga nuevamente**: el contenedor monta el directorio de modelos
+existente del host con `OLLAMA_MODELS_PATH`.
 
-En Arch Linux instala y configura **NVIDIA Container Toolkit** para Docker y
-verifica que el daemon tenga acceso a la GPU. Ejecuta desde la raíz:
+Por defecto se usa `/home/maoxtrem/ai/ollama` (debe contener los
+subdirectorios `blobs/` y `manifests/`). Verifica la ruta real de tu host
+con `systemctl show ollama -p Environment`, `ls` o inspeccionando el
+override del servicio; si difiere, agrégala al archivo `.env`:
 
-```bash
-docker compose up -d ollama
-docker compose run --rm ollama-init
-docker compose up -d --build --force-recreate api web
-docker compose exec ollama ollama list
-docker compose exec ollama nvidia-smi
+```dotenv
+OLLAMA_MODELS_PATH=/ruta/real/de/tus/modelos
+OLLAMA_MODEL=qwen2.5:7b
 ```
 
-Si `nvidia-smi` no existe dentro de la imagen Ollama, valida la GPU con
+En Arch Linux necesitas **NVIDIA Container Toolkit** configurado para Docker;
+comprueba que Docker dispone de acceso a la GPU. Desde la raíz del repositorio:
+
+```bash
+docker compose up -d --force-recreate ollama
+docker compose exec ollama ollama list
+docker compose up -d --build --force-recreate api web
+curl -s http://localhost:3001/api/intelligence/status
+```
+
+El modelo debería figurar en `ollama list` sin ejecutar `ollama pull`.
+Si la lista está vacía, **no descargues el modelo todavía**: comprueba primero
+que `OLLAMA_MODELS_PATH` apunta al directorio correcto (no al padre ni a
+un directorio recién creado). Para confirmar la GPU, utiliza
 `docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`
-desde el host y consulta los logs de `docker compose logs ollama`.
-Se recomienda al menos 8 GB de VRAM libre para usar el 7B cuantizado con
-margen de memoria (puede variar con contexto y carga). No se requiere
-una clave API externa para Ollama.
+o consulta `docker compose logs ollama`.
+La RTX 3060 de 12 GB es apropiada para un modelo 7B cuantizado de ~4,7 GB
+con contexto moderado; el consumo final depende del contexto y de otros
+procesos que utilicen VRAM. La IA se ejecuta únicamente al pulsar
+**Analizar con IA**. No requiere clave API externa.
 
 Estado: `GET /api/intelligence/status` (modelo instalado/conectividad).
 El botón y la API funcionan aunque Ollama esté detenido, utilizando reglas
