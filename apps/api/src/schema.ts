@@ -21,6 +21,7 @@ export async function ensureSchema(){
       market_group_id INTEGER, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     ALTER TABLE item_types ADD COLUMN IF NOT EXISTS volume_m3 DOUBLE PRECISION;
+    ALTER TABLE item_types ADD COLUMN IF NOT EXISTS packaged_volume_verified BOOLEAN NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS item_types_market_group ON item_types(market_group_id);
     CREATE INDEX IF NOT EXISTS item_types_name_idx ON item_types(lower(name));
     CREATE TABLE IF NOT EXISTS market_groups (
