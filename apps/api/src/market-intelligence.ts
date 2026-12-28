@@ -71,6 +71,13 @@ export function registerMarketIntelligence(app:FastifyInstance,deps:{
     // Demand, alternatives, prices and routes are read ONLY from existing local snapshots.
     // No ESI calls, no market sync job and no changes to orders.
     const findings:Evaluated[]=[];
+    // Reuse the same route for stations appearing across different products.
+    const routeCache=new Map<number,Promise<Route>>();
+    const getRoute=(systemId:number)=>{
+      let current=routeCache.get(systemId);
+      if(!current){current=deps.secureRouteBetween(p.originSystemId,systemId);routeCache.set(systemId,current);}
+      return current;
+    };
     for(const o of p.opportunities){
       const candidates=await query<{locationId:string;systemId:number;regionId:number;bidVolume:string}>(`
         SELECT s.location_id::text AS "locationId",s.system_id AS "systemId",
@@ -79,7 +86,7 @@ export function registerMarketIntelligence(app:FastifyInstance,deps:{
         WHERE s.type_id=$1 AND s.best_bid IS NOT NULL AND s.bid_volume>0
           AND s.location_id<>$2 AND s.location_id BETWEEN 60000000 AND 999999999
           AND r.last_success_at>now()-interval '180 minutes'
-        ORDER BY s.best_bid DESC LIMIT 32
+        ORDER BY s.best_bid DESC LIMIT 16
       `,[o.typeId,o.targetLocation]);
       if(!candidates.rows.length){
         findings.push({opportunity:o,alternatives:[],fullQuantityAlternatives:0,bestBackupProfit:null,
@@ -103,7 +110,7 @@ export function registerMarketIntelligence(app:FastifyInstance,deps:{
       const checked=await Promise.all(candidates.rows.map(async c=>{
         const revenue=saleAfterTax(byStation.get(c.locationId)??[],o.quantity,p.salesTax);
         if(revenue===null)return null;
-        const route=await deps.secureRouteBetween(p.originSystemId,Number(c.systemId));
+        const route=await getRoute(Number(c.systemId));
         if(!route.highSec||!Number.isFinite(route.jumps))return null;
         return {stationId:c.locationId,system:String(c.systemId),station:c.locationId,
           quantity:o.quantity,demand:num(c.bidVolume),jumps:route.jumps,
