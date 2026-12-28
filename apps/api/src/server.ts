@@ -2,6 +2,7 @@ import Fastify from 'fastify';
 import { createHash } from 'node:crypto';
 import { readCache, writeCache } from './redis-cache.js';
 import { tradeDepth } from './trade-depth.js';
+import { registerProductRoutes } from './product-routes.js';
 import { localHighSecRoute } from './universe-routes.js';
 import cors from '@fastify/cors';
 import sensible from '@fastify/sensible';
@@ -766,4 +767,5 @@ app.get('/api/history', async (req) => {
 });
 app.get('/api/sync-status', async (req) => { const { typeId, regionId } = z.object({typeId:z.coerce.number(),regionId:z.coerce.number()}).parse(req.query); const r=await query('SELECT * FROM sync_status WHERE type_id=$1 AND region_id=$2',[typeId,regionId]); return r.rows; });
 
+registerProductRoutes(app,{secureRouteBetween:(from,to)=>secureRouteBetween(from,to),marketNames});
 ensureSchema().then(() => app.listen({ port:Number(process.env.API_PORT ?? 3001), host:'0.0.0.0' })).catch(err=>{ app.log.error(err); process.exit(1); });
