@@ -55,6 +55,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       ranking:z.enum(['profit','jumps','perJump','security']).default('profit')
     }).parse(req.query);
 
+    const startedAt=performance.now();
     const item=await query<{typeId:number;name:string;volume:number}>(`
       SELECT type_id AS "typeId",name,volume_m3 AS volume FROM item_types WHERE type_id=$1`,[p.typeId]);
     const selected=item.rows[0];
@@ -131,6 +132,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
     `,[p.typeId,p.capital,p.capacity,p.salesTax,unitVolume,requested+1,
        distanceIds,distanceJumps,highsecDistances!==null,perSource,p.ranking]);
 
+    const shortlistMs=Math.round(performance.now()-startedAt);
     const candidates=shortlist.rows.slice(0,requested);
     const origins=new Map<number,Promise<Route>>();
     const deliveries=new Map<string,Promise<Route>>();
@@ -236,7 +238,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       totalProfitable:found.length,truncated:shortlist.rows.length>requested,
       coverage:{mode:p.depth,rank:p.ranking,limit:requested,perSource,localRouting:highsecDistances!==null,reachablePickupSystems:highsecDistances?.size??null},
       excluded:{depth:rejectedDepth,security:rejectedSecurity},
-      performance:{bookQueries,uniqueSourceBooks:askByStation.size,uniqueDestinationBooks:bidByStation.size},
+      performance:{elapsedMs:Math.round(performance.now()-startedAt),shortlistMs,bookQueries,uniqueSourceBooks:askByStation.size,uniqueDestinationBooks:bidByStation.size},
       snapshotAt:new Date().toISOString(),
       warnings:[
         ...(!highsecDistances?['El mapa local SDE aún no está disponible: búsqueda limitada a 100 parejas para proteger ESI.']:[]),
