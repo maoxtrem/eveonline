@@ -40,3 +40,6 @@
 .pr-complete-action button{display:inline-flex;align-items:center;gap:7px;padding:8px 11px;border:1px solid #397464;background:#102d2b;color:#8ee0bd;border-radius:5px;font-size:11px;cursor:pointer}
 .pr-complete-action button:disabled{opacity:.55;cursor:not-allowed}
 .pr-complete-action small{color:#79959d;font-size:10px}
+
+.pr-ship-notice{padding:10px 12px;margin:0 0 16px;color:#add4dc;background:#102c35;border-left:3px solid #36c5d4;font-size:11px;line-height:1.6}
+.pr-ship-result{margin:12px 0 0;color:#a6dbe0;font-size:11px;font-weight:500}
