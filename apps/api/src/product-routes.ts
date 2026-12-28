@@ -1,0 +1,213 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import { query } from './db.js';
+import { tradeDepth } from './trade-depth.js';
+import { readCache, writeCache } from './redis-cache.js';
+
+type Route={jumps:number;systems:number[];highSec:boolean;minimumSecurity:number};
+type Dependencies={
+  secureRouteBetween:(from:number,to:number)=>Promise<Route>;
+  marketNames:(stationIds:number[],systemIds:number[])=>Promise<Map<number,string>>;
+};
+type Candidate={
+  sourceRegionId:number;sourceStationId:string;sourceSystemId:number;
+  targetRegionId:number;targetStationId:string;targetSystemId:number;
+  potential:number;
+};
+
+export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
+  // Location is a *solar system*, not necessarily a station selling merchandise.
+  // Exact station matches also work and resolve to the system of that station.
+  app.get('/api/product-routes/locations',async(req)=>{
+    const {q}=z.object({q:z.string().trim().min(2).max(100)}).parse(req.query);
+    const pattern='%'+q.replace(/[\\%_]/g,'\\$&')+'%';
+    const [systems,stations]=await Promise.all([
+      query<{systemId:number;name:string}>(`
+        SELECT system_id AS "systemId",system_name AS name FROM eve_universe_systems
+        WHERE system_name ILIKE $1 ESCAPE '\\'
+        ORDER BY CASE WHEN lower(system_name)=lower($2) THEN 0
+          WHEN lower(system_name) LIKE lower($2)||'%' THEN 1 ELSE 2 END,system_name LIMIT 15`,[pattern,q]),
+      query<{systemId:number;name:string;stationId:string}>(`
+        SELECT DISTINCT ON(n.location_id) s.system_id AS "systemId",n.name,
+          n.location_id::text AS "stationId"
+        FROM market_location_names n JOIN market_order_summary s ON s.location_id=n.location_id
+        WHERE n.name ILIKE $1 ESCAPE '\\' AND n.location_id<1000000000
+        ORDER BY n.location_id LIMIT 15`,[pattern])
+    ]);
+    return {locations:[
+      ...systems.rows.map(x=>({...x,kind:'system' as const})),
+      ...stations.rows.map(x=>({...x,kind:'station' as const}))
+    ]};
+  });
+
+  app.get('/api/product-routes/search',async(req)=>{
+    const p=z.object({
+      typeId:z.coerce.number().int().positive(),
+      originSystemId:z.coerce.number().int().positive(),
+      capital:z.coerce.number().positive().finite().max(1e15).default(1_000_000),
+      capacity:z.coerce.number().positive().finite().max(1e10).default(50),
+      salesTax:z.coerce.number().min(0).max(.5).default(.075),
+      transportPerJump:z.coerce.number().min(0).finite().default(0),
+      limit:z.coerce.number().int().min(1).max(100).default(30)
+    }).parse(req.query);
+
+    const item=await query<{typeId:number;name:string;volume:number}>(`
+      SELECT type_id AS "typeId",name,volume_m3 AS volume FROM item_types WHERE type_id=$1`,[p.typeId]);
+    const selected=item.rows[0];
+    if(!selected)throw app.httpErrors.notFound('Producto no encontrado en el catálogo');
+    const unitVolume=Number(selected.volume);
+    if(!Number.isFinite(unitVolume)||unitVolume<=0)
+      return {item:selected,opportunities:[],evaluated:0,totalCandidates:0,
+        warnings:['Este artículo no tiene volumen válido en el catálogo. No se puede verificar la capacidad de bodega.']};
+
+    // Every query is tied to completed regional snapshots and user parameters.
+    const gens=await query<{regionId:number;generation:string}>(`
+      SELECT region_id AS "regionId",last_success_at::text AS generation
+      FROM market_region_sync WHERE last_success_at IS NOT NULL ORDER BY region_id`);
+    const hash=createHash('sha256').update(JSON.stringify({p,gens:gens.rows})).digest('hex');
+    const cacheKey='evemi:product-route:v1:'+hash;
+    const stored=await readCache<any>(cacheKey);
+    if(stored)return {...stored,cacheHit:true};
+
+    const requested=Math.min(1200,Math.max(300,p.limit*25));
+    // Source asks and destination bids must be in *public station* order books.
+    // Summary prices give an optimistic upper bound, not an executable quote.
+    const shortlist=await query<Candidate>(`
+      WITH sources AS (
+        SELECT s.region_id,s.location_id,s.system_id,s.type_id,s.best_ask,s.ask_volume
+        FROM market_order_summary s
+        JOIN market_region_sync r ON r.region_id=s.region_id
+          AND r.last_success_at>now()-interval '180 minutes'
+        WHERE s.type_id=$1 AND s.best_ask>0 AND s.best_ask<=$2 AND s.ask_volume>0
+          AND s.location_id BETWEEN 60000000 AND 999999999
+      ), possible AS (
+        SELECT a.region_id AS "sourceRegionId",a.location_id::text AS "sourceStationId",
+          a.system_id AS "sourceSystemId",
+          b.region_id AS "targetRegionId",b.location_id::text AS "targetStationId",
+          b.system_id AS "targetSystemId",b.potential::float8 AS potential
+        FROM sources a
+        CROSS JOIN LATERAL (
+          SELECT t.region_id,t.location_id,t.system_id,
+            (LEAST(a.ask_volume,t.bid_volume,FLOOR($2::numeric/a.best_ask),
+            FLOOR($3::numeric/$5::numeric))*
+            (t.best_bid*(1-$4::numeric)-a.best_ask)) AS potential
+          FROM market_order_summary t JOIN market_region_sync r
+            ON r.region_id=t.region_id AND r.last_success_at>now()-interval '180 minutes'
+          WHERE t.type_id=a.type_id AND t.best_bid>a.best_ask/(1-$4::numeric)
+            AND t.bid_volume>0 AND t.location_id<>a.location_id
+            AND t.location_id BETWEEN 60000000 AND 999999999
+          ORDER BY potential DESC LIMIT 24
+        ) b
+      )
+      SELECT * FROM possible WHERE potential>0 ORDER BY potential DESC LIMIT $6
+    `,[p.typeId,p.capital,p.capacity,p.salesTax,unitVolume,requested+1]);
+
+    const candidates=shortlist.rows.slice(0,requested);
+    const origins=new Map<number,Promise<Route>>();
+    const deliveries=new Map<string,Promise<Route>>();
+    const pickup=(system:number)=>{
+      if(!origins.has(system))origins.set(system,deps.secureRouteBetween(p.originSystemId,system));
+      return origins.get(system)!;
+    };
+    const delivery=(from:number,to:number)=>{
+      const key=from+':'+to;
+      if(!deliveries.has(key))deliveries.set(key,deps.secureRouteBetween(from,to));
+      return deliveries.get(key)!;
+    };
+    // First validate actual executable order depths in grouped PostgreSQL reads.
+    // This avoids routes for unprofitable pairs and never calls ESI for order books.
+    const found:any[]=[];
+    let evaluated=0,rejectedDepth=0,rejectedSecurity=0;
+    const fields=`o.order_id,o.location_id,o.is_buy_order,o.price::float8 AS price,
+      o.volume_remain::float8 AS volume_remain,o.min_volume`;
+    for(let start=0;start<candidates.length;start+=80){
+      const batch=candidates.slice(start,start+80);
+      const sources=[...new Set(batch.map(c=>c.sourceStationId))];
+      const wanted=batch.map(c=>({region_id:c.targetRegionId,location_id:c.targetStationId}));
+      const [askResult,bidResult]=await Promise.all([
+        query<any>(`SELECT ${fields} FROM market_orders o
+          WHERE o.type_id=$1 AND o.is_buy_order=false AND o.location_id=ANY($2::bigint[])
+          AND (o.duration IS NULL OR o.issued+o.duration*interval '1 day'>now())`,
+          [p.typeId,sources]),
+        query<any>(`SELECT ${fields} FROM market_orders o
+          JOIN (SELECT DISTINCT region_id,location_id FROM jsonb_to_recordset($2::jsonb)
+             AS v(region_id integer,location_id bigint)) v
+             ON v.region_id=o.region_id AND v.location_id=o.location_id
+          WHERE o.type_id=$1 AND o.is_buy_order=true
+          AND (o.duration IS NULL OR o.issued+o.duration*interval '1 day'>now())`,
+          [p.typeId,JSON.stringify(wanted)])
+      ]);
+      const askByStation=new Map<string,any[]>(),bidByStation=new Map<string,any[]>();
+      for(const order of askResult.rows){
+        const key=String(order.location_id);
+        if(!askByStation.has(key))askByStation.set(key,[]);
+        askByStation.get(key)!.push(order);
+      }
+      for(const order of bidResult.rows){
+        const key=String(order.location_id);
+        if(!bidByStation.has(key))bidByStation.set(key,[]);
+        bidByStation.get(key)!.push(order);
+      }
+      for(const c of batch){
+        evaluated++;
+        const source=Number(c.sourceStationId),target=Number(c.targetStationId);
+        const match=tradeDepth(p.typeId,selected.name,
+          askByStation.get(c.sourceStationId)??[],bidByStation.get(c.targetStationId)??[],
+          source,target,{capital:p.capital,units:1_000_000_000,
+            strategy:'immediate',tax:p.salesTax,broker:0,
+            transportPerJump:0,jumps:0,volume:unitVolume,capacity:p.capacity});
+        if(!match||match.netProfit<=0){rejectedDepth++;continue}
+        const [first,second]=await Promise.all([
+          pickup(c.sourceSystemId),delivery(c.sourceSystemId,c.targetSystemId)
+        ]);
+        if(!first.highSec||!second.highSec){rejectedSecurity++;continue}
+        const totalJumps=first.jumps+second.jumps;
+        const transportCost=totalJumps*p.transportPerJump;
+        const netProfit=match.netProfit-transportCost;
+        if(netProfit<=0)continue;
+        found.push({...match,netProfit,transportCost,
+          margin:match.investment?100*netProfit/match.investment:0,
+          sourceRegionId:c.sourceRegionId,targetRegionId:c.targetRegionId,
+          sourceSystemId:c.sourceSystemId,targetSystemId:c.targetSystemId,
+          pickupJumps:first.jumps,deliveryJumps:second.jumps,totalJumps,
+          pickupRoute:first.systems,deliveryRoute:second.systems,
+          minimumSecurity:Math.min(first.minimumSecurity,second.minimumSecurity),
+          profitPerJump:netProfit/Math.max(1,totalJumps)});
+      }
+    }
+
+    // Ranking incorporates the whole trip, not only the price difference.
+    found.sort((a,b)=>b.netProfit-a.netProfit||a.totalJumps-b.totalJumps);
+    const best=found.slice(0,p.limit);
+    const names=await deps.marketNames([
+      ...best.map(x=>x.sourceLocation),...best.map(x=>x.targetLocation)
+    ],[p.originSystemId,...best.flatMap(x=>[x.sourceSystemId,x.targetSystemId])]);
+    const opportunities=best.map(x=>({
+      ...x,sourceStation:names.get(x.sourceLocation)??'Estación '+x.sourceLocation,
+      targetStation:names.get(x.targetLocation)??'Estación '+x.targetLocation,
+      sourceSystem:names.get(x.sourceSystemId)??'Sistema '+x.sourceSystemId,
+      targetSystem:names.get(x.targetSystemId)??'Sistema '+x.targetSystemId
+    }));
+    const result={item:{...selected,volume:unitVolume},
+      origin:{systemId:p.originSystemId,name:names.get(p.originSystemId)??'Sistema '+p.originSystemId},
+      opportunities,evaluated,totalCandidates:candidates.length,
+      totalProfitable:found.length,truncated:shortlist.rows.length>requested,
+      excluded:{depth:rejectedDepth,security:rejectedSecurity},
+      snapshotAt:new Date().toISOString(),
+      warnings:[
+        'Órdenes públicas de estaciones únicamente; estructuras privadas y rangos de compra regionales no están incluidos.',
+        'La ruta high-sec cubre tanto la recogida como la entrega; high-sec no significa riesgo cero.',
+        'Precio y disponibilidad pueden variar. No se incluye el coste real de combustible, tiempo ni riesgo salvo el coste por salto configurado.',
+        'Los resultados son una preselección limitada, no el óptimo global garantizado.'
+      ]};
+    // Do not persist a mixed snapshot if the worker updated a region mid-scan.
+    const end=await query<{regionId:number;generation:string}>(`
+      SELECT region_id AS "regionId",last_success_at::text AS generation
+      FROM market_region_sync WHERE last_success_at IS NOT NULL ORDER BY region_id`);
+    if(JSON.stringify(end.rows)===JSON.stringify(gens.rows))
+      await writeCache(cacheKey,result,90);
+    else result.warnings.unshift('Un mercado cambió durante el cálculo: verifica las órdenes antes de operar.');
+    return {...result,cacheHit:false};
+  });
+}
