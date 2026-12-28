@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Copy, Filter, LoaderCircle, RefreshCw, Route, X } from 'lucide-react';
+import { Copy, Filter, LoaderCircle, RefreshCw, Route, X, BrainCircuit } from 'lucide-react';
 import { marketCategorySpanish } from './market-category-es';
 import './explorer.css';
 const API=import.meta.env.VITE_API_URL??'http://localhost:3001'; const fmt=(n:number|undefined|null)=>n==null?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:0}).format(Number(n));
@@ -10,6 +10,9 @@ export default function Explorer(){
  const [accountingLevel,setAccountingLevel]=useState('0');
  const [sort,setSort]=useState('profit');
  const [data,setData]=useState<any>(null);
+ const [aiAnalysis,setAiAnalysis]=useState<any>(null);
+ const [aiLoading,setAiLoading]=useState(false);
+ const [aiError,setAiError]=useState('');
  const [selected,setSelected]=useState<any>(null);
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState('');
@@ -67,7 +70,7 @@ export default function Explorer(){
  useEffect(()=>{void checkConnections();const timer=setInterval(()=>{void checkConnections()},30000);return()=>clearInterval(timer)},[]);
  const run=async()=>{
    if(!stationSelected){setError('Selecciona una estación de origen de la lista antes de buscar oportunidades.');return}
-   setLoading(true);setError('');setScan(null);
+   setLoading(true);setError('');setScan(null);setAiAnalysis(null);setAiError('');
    const scanId=`market-${Date.now()}-${Math.floor(Math.random()*100000)}`;
    let timer:ReturnType<typeof setInterval>|undefined;
    const poll=async()=>{try{const response=await fetch(`${API}/api/explorer/status?scanId=${encodeURIComponent(scanId)}`);if(response.ok)setScan(await response.json())}catch{}};
@@ -86,6 +89,30 @@ export default function Explorer(){
   .sort((a,b)=>sort==='investment'?a.investment-b.investment||b.netProfit-a.netProfit:
     sort==='roi'||sort==='margin'?b.margin-a.margin||b.netProfit-a.netProfit:
     sort==='jumps'?a.jumps-b.jumps||b.netProfit-a.netProfit:b.netProfit-a.netProfit),[data,sort]);
+ const analyzeWithAI=async()=>{
+  if(!stationSelected||!rows.length)return;
+  setAiLoading(true);setAiError('');setAiAnalysis(null);
+  try{
+   const tax=.075*(1-.11*Number(accountingLevel));
+   const best=rows.slice(0,12).map((o:any)=>({
+    typeId:Number(o.typeId),name:String(o.name),
+    sourceLocation:Number(o.sourceLocation),targetLocation:Number(o.targetLocation),
+    quantity:Number(o.quantity),investment:Number(o.investment),
+    netProfit:Number(o.netProfit),fees:Number(o.fees??0),margin:Number(o.margin),
+    jumps:Number(o.jumps),sourceStation:String(o.sourceStation),
+    targetStation:String(o.targetStation),targetSystem:String(o.targetSystem)
+   }));
+   const response=await fetch(`${API}/api/intelligence/analyze`,{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({originSystemId:stationSelected.systemId,salesTax:tax,
+      snapshot:String(data?.generatedAt??''),opportunities:best})
+   });
+   const result=await response.json();
+   if(!response.ok)throw Error(result.message??'No fue posible analizar las oportunidades');
+   setAiAnalysis(result);
+  }catch(e){setAiError(e instanceof Error?e.message:String(e))}
+  finally{setAiLoading(false)}
+ };
  const copy=()=>selected&&navigator.clipboard?.writeText(`COMPRA Y VENTA: ${selected.name}\nVOLUMEN POR UNIDAD: ${fmtVolume(Number(selected.volumeM3)/Number(selected.quantity))} m³\nVOLUMEN TOTAL: ${fmtVolume(selected.volumeM3)} m³ para ${fmt(selected.quantity)} unidades\nCATEGORÍA: ${category.map(c=>marketCategorySpanish(c.name)).join(' > ')||'No disponible'}\n1. COMPRA ${fmt(selected.quantity)} unidades en ${selected.sourceStation} (${selected.sourceSystem}) a ${fmt(selected.buyPrice)} ISK/unidad. Inversión: ${fmt(selected.investment)} ISK.\n2. TRANSPORTA hasta ${selected.targetStation} (${selected.targetSystem}), ${selected.jumps} saltos.\n3. ${selected.strategy==='order'?'PUBLICA ORDEN DE VENTA':'VENDE A COMPRADORES'} a ${fmt(selected.sellPrice)} ISK/unidad. Ingresos: ${fmt(selected.revenue)} ISK.\nRESULTADO ESTIMADO: ${fmt(selected.netProfit)} ISK después de impuestos y del transporte configurado.\n${Number(selected.transportCost)===0?'Transporte no incluido.':''} Los precios pueden cambiar.`);
  return <div className="explorer"><div className="explorer-top"><div><p className="eyebrow">BUSCADOR DE OPORTUNIDADES / EVE ONLINE</p><h1>¿Qué puedo comprar aquí y vender con ganancia?</h1><p className="subhead">Indica la estación donde estás y EVEMI buscará compradores rentables en los mercados sincronizados.</p></div><button className="sync" onClick={run} disabled={loading}><RefreshCw size={15}/>{loading?'BUSCANDO...':'ACTUALIZAR ANÁLISIS'}</button></div>
  <div className="market-origin-station market-origin-primary">
@@ -133,6 +160,32 @@ export default function Explorer(){
   {data.coverage.truncated&&<small>El mercado ofrece más posibilidades que las {data.coverage.limit} combinaciones preseleccionadas. Se prioriza el criterio seleccionado, pero no se garantiza encontrar todas las oportunidades.</small>}
  </div>}
  <div className="explorer-state">{loading?<><LoaderCircle className="spin"/>Consultando PostgreSQL y comprobando rutas high-sec…</>:<><span className="live-dot"/> {data?.diagnostics?.itemsAnalyzed??0} artículos · {data?.diagnostics?.pairsAnalyzed??0} pares analizados · {rows.length} oportunidades mostradas</>}</div>{selected&&<Detail item={selected} copy={copy} close={()=>setSelected(null)} category={category} categoryLoading={categoryLoading}/>}
+<div className="evemi-ai">
+ <div className="evemi-ai-header">
+  <div><b><BrainCircuit size={18}/> Análisis inteligente de oportunidades</b>
+   <small>Compara hasta 12 resultados y comprueba otros compradores en PostgreSQL, sin consultar ESI.</small></div>
+  <button type="button" disabled={loading||aiLoading||!rows.length||!stationSelected}
+    onClick={()=>void analyzeWithAI()}>{aiLoading?<LoaderCircle className="spin" size={16}/>:<BrainCircuit size={16}/>}
+    {aiLoading?'Evaluando compradores y modelo 7B…':'Analizar con IA'}</button>
+ </div>
+ {aiError&&<p className="pr-alert">{aiError}</p>}
+ {aiAnalysis&&<div className="evemi-ai-result">
+  <div className="evemi-ai-topline"><strong>Recomendación: {aiAnalysis.findings?.find((x:any)=>x.opportunity.typeId===aiAnalysis.interpretation?.recommendedTypeId)?.opportunity.name??'Revisar oportunidades'}</strong>
+   <small>{aiAnalysis.provider==='ollama'?'Ollama · '+aiAnalysis.model:'Análisis matemático (IA no disponible)'}</small></div>
+  <p>{aiAnalysis.interpretation?.reason}</p>
+  <div className="evemi-ai-facts">{aiAnalysis.interpretation?.tradeoffs?.map((t:string,i:number)=><span key={i}>{t}</span>)}</div>
+  <p className="evemi-ai-caution">{aiAnalysis.interpretation?.caution}</p>
+  <details><summary>Ver compradores alternativos y cálculos</summary>
+   {aiAnalysis.findings?.map((f:any,i:number)=><div className="evemi-ai-alternative" key={i}>
+    <b>{f.opportunity.name} · {fmt(f.opportunity.quantity)} unidad(es) · {fmt(f.opportunity.netProfit)} ISK de utilidad prevista</b>
+    <small>{f.fullQuantityAlternatives} estaciones alternativas rentables para toda la cantidad · Puntuación comparativa {f.score}</small>
+    {f.alternatives?.length?f.alternatives.map((a:any,j:number)=><span key={j}>{a.station} ({a.system}) · {a.jumps} saltos desde origen · {fmt(a.estimatedProfit)} ISK de utilidad alternativa estimada</span>)
+      :<span>No se encontró otra estación high-sec con demanda suficiente para vender toda la cantidad.</span>}
+   </div>)}
+   {aiAnalysis.warnings?.map((w:string,i:number)=><small key={i}>{w}</small>)}
+  </details>
+ </div>}
+ </div>
 <div className="explorer-table"><div className="explorer-row explorer-head"><span>PRODUCTO</span><span>COMPRAR EN</span><span>PRECIO</span><span>VENDER EN</span><span>PRECIO</span><span>CANTIDAD</span><span>GANANCIA NETA</span><span>MARGEN</span><span>SALTOS</span></div>{loading?<div className="explorer-empty"><LoaderCircle className="spin"/>Consultando datos sincronizados…</div>:rows.map((o:any)=><button className={`explorer-row ${selected===o?'selected':''}`} key={`${o.typeId}-${o.sourceLocation}-${o.targetLocation}`} onClick={()=>setSelected(o)}><span className="product"><img src={`https://images.evetech.net/types/${o.typeId}/icon?size=32`} onError={e=>(e.currentTarget.style.visibility='hidden')} /><b>{o.name}</b></span><span><b>{o.sourceStation}</b><small>{o.sourceSystem}</small></span><span>{fmt(o.buyPrice)}</span><span><b>{o.targetStation}</b><small>{o.targetSystem}</small></span><span>{fmt(o.sellPrice)}</span><span>{fmt(o.quantity)}</span><span className={o.netProfit>=0?'profit':'loss'}>{fmt(o.netProfit)}<small>ISK</small></span><span className={o.margin>=0?'profit':'loss'}>{o.margin.toFixed(1)}%</span><span className="jump"><Route size={13}/>{o.jumps}</span></button>)}{!loading&&!rows.length&&!error&&<div className="explorer-empty"><p>No se encontraron operaciones rentables entre las combinaciones analizadas. Prueba con más capital, mayor capacidad de bodega o una estación con más órdenes.</p><small>{data?.diagnostics?.notes?.join(' ')}</small></div>}</div>{data?.diagnostics&&!rows.length&&<Diagnostic d={data.diagnostics}/>} </div>
 }
 function Diagnostic({d}:{d:any}){return <div className="diagnostic"><b>Diagnóstico del análisis</b><span>Artículos: {d.itemsAnalyzed}</span><span>Pares: {d.pairsAnalyzed}</span><span>Sin origen: {d.excluded.noSourceOrders}</span><span>Sin destino: {d.excluded.noTargetOrders}</span><span>Sin profundidad: {d.excluded.noDepth}</span><span>Por seguridad: {d.excluded.security}</span><span>Por filtros: {d.excluded.filters}</span><span>Operaciones negativas: {d.excluded.negative}</span></div>}
