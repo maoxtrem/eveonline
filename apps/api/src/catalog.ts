@@ -38,7 +38,7 @@ async function syncGroups(){
     for(const line of raw.split('\n')){
       if(!line.trim())continue;
       const v=JSON.parse(line);
-      const id=Number(v.marketGroupID??v.market_group_id);
+      const id=Number(v.marketGroupID??v.market_group_id??v._key);
       const n=v.name??v.marketGroupName;
       const name=typeof n==='string'?n:n?.en??n?.en_US??null;
       const parent=Number(v.parentGroupID??v.parentGroupId??v.parent_group_id);
