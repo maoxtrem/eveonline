@@ -12,7 +12,7 @@ type Opportunity={
  sourceSystem:string;targetSystem:string;pickupJumps:number;deliveryJumps:number;
  totalJumps:number;minimumSecurity:number;quantity:number;volumeM3:number;
  investment:number;buyPrice:number;sellPrice:number;fees:number;netProfit:number;
- margin:number;profitPerJump:number;pickupRoute:number[];deliveryRoute:number[];
+ margin:number;profitPerJump:number;pickupRoute:number[];deliveryRoute:number[];pickupRouteNames:string[];deliveryRouteNames:string[];
 };
 type Answer={item:{name:string;volume:number};origin:{name:string};
  opportunities:Opportunity[];evaluated:number;totalCandidates:number;totalProfitable:number;
@@ -185,9 +185,9 @@ export default function ProductRoutes(){
        <span>Seguridad mínima <b>{o.minimumSecurity.toFixed(1)}</b></span>
       </div>
       <details><summary>Ver recorrido por sistemas</summary>
-       <p>Recogida: {o.pickupRoute.join(' → ')}</p>
-       <p>Entrega: {o.deliveryRoute.join(' → ')}</p>
-       <small>Los números son identificadores de sistemas EVE; la ruta high-sec no elimina el riesgo de ataques.</small>
+       <p>Recogida: {o.pickupRouteNames.join(' → ')}</p>
+       <p>Entrega: {o.deliveryRouteNames.join(' → ')}</p>
+       <small>Rutas calculadas con conexiones high-sec; no eliminan el riesgo de ataques.</small>
       </details>
      </article>)}
      <div className="pr-notes">{answer.warnings.map((w,i)=><p key={i}>{w}</p>)}</div>
