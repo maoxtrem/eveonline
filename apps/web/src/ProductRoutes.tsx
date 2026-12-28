@@ -32,7 +32,6 @@ function CategoryBranch({category,level,onSelect,selectedId}:{category:Category;
  const [offset,setOffset]=useState(0);
  const [loading,setLoading]=useState(false);
  const [error,setError]=useState('');
- const [refreshJob,setRefreshJob]=useState<{id:string;typeId:number;sourceRegionId:number;targetRegionId:number;status:string;error?:string|null}|null>(null);
  useEffect(()=>{
   if(!open)return;
   const controller=new AbortController();
@@ -76,6 +75,7 @@ export default function ProductRoutes(){
  const [costPerJump,setCostPerJump]=useState('0');
  const [sort,setSort]=useState('profit');
  const [depth,setDepth]=useState<'quick'|'wide'|'deep'>('wide');
+ const [refreshJob,setRefreshJob]=useState<{id:string;typeId:number;sourceRegionId:number;targetRegionId:number;status:string;error?:string|null}|null>(null);
  const [answer,setAnswer]=useState<Answer|null>(null);
  const [pending,setPending]=useState(false);
  const [error,setError]=useState('');
