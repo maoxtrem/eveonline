@@ -80,3 +80,23 @@ export async function localHighSecRoute(from:number,to:number):Promise<SafeRoute
  if(!cachedGraph)return undefined;
  return routeFromUniverseGraph(cachedGraph,from,to);
 }
+
+// All high-security distances from one origin using the same cached BFS as
+// localHighSecRoute. Useful to filter/rank market pickup stations in SQL.
+export async function localHighSecDistances(origin:number):Promise<Map<number,number>|null>{
+ const ready=await localHighSecRoute(origin,origin);
+ if(ready===undefined||!cachedGraph)return null;
+ if(!ready.highSec)return new Map();
+ const parents=cachedGraph.trees.get(origin);
+ if(!parents)return new Map();
+ const distances=new Map<number,number>([[origin,0]]);
+ // Parent pointers are guaranteed to point towards the BFS root.
+ const depth=(id:number):number=>{
+  const value=distances.get(id);if(value!==undefined)return value;
+  const parent=parents.get(id);
+  if(parent==null)return 0;
+  const result=depth(parent)+1;distances.set(id,result);return result;
+ };
+ for(const id of parents.keys())depth(id);
+ return distances;
+}
