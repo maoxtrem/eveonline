@@ -295,3 +295,35 @@ el worker publica el mapa SDE, la búsqueda amplia y profunda se habilita
 automáticamente. Incluso la búsqueda profunda sigue limitada por número
 de parejas, compradores por vendedor, regiones sincronizadas y
 accesibilidad de órdenes de estación.
+
+
+### Botón «Ruta terminada» y actualización puntual de órdenes
+
+En **Rutas por producto**, cada oportunidad permite marcar **Ruta terminada**.
+No se borra ninguna orden directamente desde la interfaz. En su lugar:
+
+1. La API crea una tarea duradera en `market_product_refresh_jobs`.
+2. El worker la atiende en cuanto termine la sincronización regional que tenga
+   actualmente en marcha; la cola tiene prioridad frente a nuevos ciclos completos.
+3. Consulta ESI con `type_id` **solo para el artículo seleccionado** en la
+   región de recogida y en la región de entrega. Si son la misma región,
+   se consulta una sola vez.
+4. Cada región se publica en una transacción: elimina y reemplaza únicamente
+   las órdenes de ese `type_id` y reconstruye sus resúmenes por estación.
+   No se alteran órdenes de otros productos.
+5. `market_product_sync` registra la actualización por producto/región y
+   modifica las generaciones usadas por la caché de la búsqueda. El resultado
+   se vuelve a calcular cuando la tarea termina.
+6. La interfaz muestra **Pendiente → Sincronizando → Actualizado** y
+   después desmarca automáticamente la opción. Si falla, se informa el error.
+
+Se incluye una protección contra duplicación por producto y pareja de regiones
+y un intervalo de 90 segundos entre solicitudes iguales. ESI puede almacenar
+respuestas en caché durante varios minutos, de modo que una petición puntual no
+garantiza cambios instantáneos. Los precios deben verificarse en el cliente
+del juego antes de ejecutar una nueva operación.
+
+Rutas HTTP: `POST /api/product-routes/refresh` para poner en cola,
+`GET /api/product-routes/refresh/:id` para consultar su estado.
+Estas rutas son locales y **no incluyen autenticación**, como el resto de la
+API actual: no expongas el puerto 3001 a Internet sin un sistema de acceso.
