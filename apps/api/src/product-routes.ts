@@ -190,11 +190,18 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
     const names=await deps.marketNames([
       ...best.map(x=>x.sourceLocation),...best.map(x=>x.targetLocation)
     ],[p.originSystemId,...best.flatMap(x=>[x.sourceSystemId,x.targetSystemId])]);
+    const pathIds=[...new Set(best.flatMap(x=>[...x.pickupRoute,...x.deliveryRoute]))];
+    const pathNames=await query<{systemId:number;name:string}>(`
+      SELECT system_id AS "systemId",system_name AS name
+      FROM eve_universe_systems WHERE system_id=ANY($1::integer[])`,[pathIds]);
+    const pathMap=new Map(pathNames.rows.map(row=>[Number(row.systemId),row.name]));
     const opportunities=best.map(x=>({
       ...x,sourceStation:names.get(x.sourceLocation)??'Estación '+x.sourceLocation,
       targetStation:names.get(x.targetLocation)??'Estación '+x.targetLocation,
       sourceSystem:names.get(x.sourceSystemId)??'Sistema '+x.sourceSystemId,
-      targetSystem:names.get(x.targetSystemId)??'Sistema '+x.targetSystemId
+      targetSystem:names.get(x.targetSystemId)??'Sistema '+x.targetSystemId,
+      pickupRouteNames:x.pickupRoute.map((id:number)=>pathMap.get(id)??'Sistema '+id),
+      deliveryRouteNames:x.deliveryRoute.map((id:number)=>pathMap.get(id)??'Sistema '+id)
     }));
     const result={item:{...selected,volume:unitVolume},
       origin:{systemId:p.originSystemId,name:names.get(p.originSystemId)??'Sistema '+p.originSystemId},
