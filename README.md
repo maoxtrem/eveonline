@@ -216,3 +216,45 @@ mediciones puede empeorar la latencia y complejizar el despliegue.
 Documentación oficial: 
 - [CCP SDE estático](https://developers.eveonline.com/docs/services/static-data/)
 - [CCP cálculo de rutas local](https://developers.eveonline.com/docs/guides/route-calculation/)
+
+
+## Rutas por producto (módulo de búsqueda por artículo)
+
+El aside incluye **Rutas por producto**, junto a Explorar mercado y Buscar ganancias.
+El módulo usa el mismo catálogo de categorías SDE con búsqueda por nombre y permite
+escoger cualquier **sistema solar conocido** como ubicación actual (o una estación
+indexada). Al elegir artículo y ubicación, busca automáticamente; el botón permite
+repetir la búsqueda después de ajustar los filtros.
+
+Recorrido comprobado:
+
+1. Sistema donde estás → estación donde hay una **orden de venta** ejecutable.
+2. Estación de compra → estación donde existe una **orden de compra** ejecutable.
+
+Ambos tramos deben estar conectados por una ruta completamente high-sec, determinada
+por el mapa local SDE o, antes de que termine su importación, por el respaldo ESI.
+Las rutas verificadas que no cumplen ese criterio se descartan.
+
+El backend `/api/product-routes/search` compara órdenes reales agrupadas en PostgreSQL,
+respeta capital, capacidad de bodega, volumen unitario, profundidad y mínimos de compra;
+deduce impuesto de venta y el coste configurable de ambos tramos. Devuelve inversión,
+cantidad, volumen, margen, saltos para recoger, saltos para entregar y saltos totales,
+con ganancia por salto. Los resultados se pueden ordenar por beneficio, saltos,
+ISK/salto o seguridad mínima. La respuesta incluye número de candidatos revisados
+y límites alcanzados; usa Redis opcional y queda invalidada al publicar nuevos datos
+regionales.
+
+**Límites importantes:** se consideran hasta 1.200 parejas prometedoras de estaciones
+y hasta 24 compradores por vendedor; la preselección prioriza beneficio potencial,
+no proximidad. No se garantiza encontrar el óptimo matemático ni todas las rutas.
+Solo se incluyen órdenes en estaciones públicas y de las regiones sincronizadas en las
+últimas tres horas. Las órdenes de compra con alcance regional (fuera de su estación)
+y los mercados de estructuras privadas todavía no se consideran. Los saltos no
+incluyen tiempo de alineación, viaje, riesgo de gankeo, combustible ni tarifas no
+configuradas. High-sec reduce el riesgo, no lo elimina.
+
+**Mejoras futuras sugeridas:** precalcular las mejores rutas con distancia desde la
+ubicación; estimar ISK/hora incluyendo velocidad de nave; tener en cuenta
+probabilidad y volumen histórico de venta; permitir seguimiento de órdenes,
+costes de transporte e itinerarios con varias compras y entregas. Estas mejoras no
+están implementadas y deben evaluarse con datos reales.
