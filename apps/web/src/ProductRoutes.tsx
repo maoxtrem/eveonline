@@ -126,7 +126,8 @@ export default function ProductRoutes(){
  },[selected?.typeId,location?.systemId]);
  const sorted=[...(answer?.opportunities??[])].sort((a,b)=>
   sort==='jumps'?a.totalJumps-b.totalJumps||b.netProfit-a.netProfit:
-  sort==='perJump'?b.profitPerJump-a.profitPerJump:b.netProfit-a.netProfit);
+  sort==='perJump'?b.profitPerJump-a.profitPerJump:
+  sort==='security'?b.minimumSecurity-a.minimumSecurity||a.totalJumps-b.totalJumps:b.netProfit-a.netProfit);
  return <div className="product-routes">
   <div className="pr-intro"><p className="eyebrow">COMERCIO / RUTAS POR PRODUCTO</p>
    <h1>¿Dónde comprarlo y dónde venderlo?</h1>
@@ -164,7 +165,7 @@ export default function ProductRoutes(){
     {!pending&&answer&&<>
      <div className="pr-summary"><strong>{answer.opportunities.length} rutas mostradas</strong><span>{answer.evaluated} parejas evaluadas · {answer.totalProfitable} rentables y seguras</span><span>{answer.cacheHit?'Caché de mercado':'Cálculo nuevo'}</span></div>
      {answer.truncated&&<p className="pr-alert">Se alcanzó el límite de preselección: pueden existir otras rutas rentables fuera de estos resultados.</p>}
-     <div className="pr-sort"><label>Ordenar por <select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia neta</option><option value="jumps">Menos saltos en total</option><option value="perJump">Mayor ISK por salto</option></select></label></div>
+     <div className="pr-sort"><label>Ordenar por <select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia neta</option><option value="jumps">Menos saltos en total</option><option value="perJump">Mayor ISK por salto</option><option value="security">Mayor seguridad mínima</option></select></label></div>
      {!sorted.length&&<div className="pr-empty">No se encontraron operaciones rentables con esas condiciones y rutas high-sec. Comprueba que el producto tenga órdenes y que la capacidad permita transportarlo.</div>}
      {sorted.map((o,i)=><article key={o.sourceLocation+'-'+o.targetLocation} className="pr-result">
       <div className="pr-result-top"><strong>Ruta {i+1}</strong><b>+{money(o.netProfit)} ISK</b><span>{o.totalJumps} saltos · {money(o.profitPerJump)} ISK/salto</span></div>
