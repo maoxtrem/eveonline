@@ -52,7 +52,7 @@ export function scoreTrade(x:{netProfit:number;investment:number;jumps:number;qu
   return Math.round((capitalEfficiency+absoluteProfit+travelEfficiency+backup+diversity)*10)/10;
 }
 const aiUrl=(process.env.OLLAMA_URL??'http://ollama:11434').replace(/\/$/,'');
-const model=process.env.OLLAMA_MODEL??'qwen2.5:7b';
+const model=process.env.OLLAMA_MODEL??'qwen3.5:9b';
 export function registerMarketIntelligence(app:FastifyInstance,deps:{
   secureRouteBetween:(from:number,to:number)=>Promise<Route>;
   marketNames:(stationIds:number[],systemIds:number[])=>Promise<Map<number,string>>;
