@@ -18,6 +18,31 @@ type Candidate={
 };
 
 export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
+  // Dedicated ship catalog: same SDE data and market-group tree as the normal
+  // product browser. No additional ESI requests or worker are required.
+  app.get('/api/ships/catalog',async(req)=>{
+    const p=z.object({
+      q:z.string().trim().max(100).default(''),
+      limit:z.coerce.number().int().min(1).max(100).default(50),
+      offset:z.coerce.number().int().min(0).default(0)
+    }).parse(req.query);
+    const rows=await query<{typeId:number;name:string;volumeM3:number;packagedVolumeVerified:boolean}>(`
+      WITH RECURSIVE ship_groups AS (
+        SELECT group_id FROM market_groups
+        WHERE parent_group_id IS NULL AND lower(name) IN ('ships','naves')
+        UNION ALL
+        SELECT g.group_id FROM market_groups g
+        JOIN ship_groups sg ON g.parent_group_id=sg.group_id
+      )
+      SELECT t.type_id AS "typeId",t.name,t.volume_m3 AS "volumeM3",
+        t.packaged_volume_verified AS "packagedVolumeVerified"
+      FROM item_types t WHERE t.market_group_id IN (SELECT group_id FROM ship_groups)
+        AND ($1::text='' OR t.name ILIKE '%'||$1||'%')
+      ORDER BY t.name LIMIT $2 OFFSET $3
+    `,[p.q,p.limit,p.offset]);
+    return {items:rows.rows,limit:p.limit,offset:p.offset};
+  });
+
   app.post('/api/product-routes/refresh',async(req,reply)=>{
     const p=z.object({
       typeId:z.number().int().positive(),
@@ -105,7 +130,8 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       transportPerJump:z.coerce.number().min(0).finite().default(0),
       limit:z.coerce.number().int().min(1).max(100).default(30),
       depth:z.enum(['quick','wide','deep']).default('wide'),
-      ranking:z.enum(['profit','jumps','perJump','security']).default('profit')
+      ranking:z.enum(['profit','jumps','perJump','security']).default('profit'),
+      shipOnly:z.enum(['1']).optional()
     }).parse(req.query);
 
     const startedAt=performance.now();
@@ -113,6 +139,26 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       SELECT type_id AS "typeId",name,volume_m3 AS volume FROM item_types WHERE type_id=$1`,[p.typeId]);
     const selected=item.rows[0];
     if(!selected)throw app.httpErrors.notFound('Producto no encontrado en el catálogo');
+    if(p.shipOnly){
+      const ship=await query<{verified:boolean}>(`
+        WITH RECURSIVE ancestors AS (
+          SELECT g.group_id,g.name,g.parent_group_id
+          FROM market_groups g JOIN item_types t ON t.market_group_id=g.group_id
+          WHERE t.type_id=$1
+          UNION ALL
+          SELECT g.group_id,g.name,g.parent_group_id
+          FROM market_groups g JOIN ancestors a ON g.group_id=a.parent_group_id
+        )
+        SELECT t.packaged_volume_verified AS verified FROM item_types t
+        WHERE t.type_id=$1 AND EXISTS (
+          SELECT 1 FROM ancestors WHERE parent_group_id IS NULL
+            AND lower(name) IN ('ships','naves'))`,[p.typeId]);
+      if(!ship.rows.length)throw app.httpErrors.badRequest('El artículo seleccionado no es una nave del catálogo');
+      if(!ship.rows[0].verified){
+        return {item:selected,opportunities:[],evaluated:0,totalCandidates:0,
+          warnings:['No se verificó el volumen de esta nave empaquetada en el SDE. La búsqueda se bloquea para evitar una carga imposible. Espera la próxima sincronización del catálogo.']};
+      }
+    }
     const unitVolume=Number(selected.volume);
     if(!Number.isFinite(unitVolume)||unitVolume<=0)
       return {item:selected,opportunities:[],evaluated:0,totalCandidates:0,
