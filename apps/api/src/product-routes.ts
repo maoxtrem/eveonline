@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { query } from './db.js';
 import { tradeDepth } from './trade-depth.js';
 import { readCache, writeCache } from './redis-cache.js';
+import { localHighSecDistances } from './universe-routes.js';
 
 type Route={jumps:number;systems:number[];highSec:boolean;minimumSecurity:number};
 type Dependencies={
@@ -49,7 +50,9 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       capacity:z.coerce.number().positive().finite().max(1e10).default(50),
       salesTax:z.coerce.number().min(0).max(.5).default(.075),
       transportPerJump:z.coerce.number().min(0).finite().default(0),
-      limit:z.coerce.number().int().min(1).max(100).default(30)
+      limit:z.coerce.number().int().min(1).max(100).default(30),
+      depth:z.enum(['quick','wide','deep']).default('wide'),
+      ranking:z.enum(['profit','jumps','perJump','security']).default('profit')
     }).parse(req.query);
 
     const item=await query<{typeId:number;name:string;volume:number}>(`
@@ -66,31 +69,39 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       SELECT region_id AS "regionId",last_success_at::text AS generation
       FROM market_region_sync WHERE last_success_at IS NOT NULL ORDER BY region_id`);
     const hash=createHash('sha256').update(JSON.stringify({p,gens:gens.rows})).digest('hex');
-    const cacheKey='evemi:product-route:v1:'+hash;
+    const cacheKey='evemi:product-route:v2:'+hash;
     const stored=await readCache<any>(cacheKey);
     if(stored)return {...stored,cacheHit:true};
 
     const graphReady=await query<{ready:boolean}>(`
       SELECT EXISTS(SELECT 1 FROM eve_universe_graph_status WHERE id=1
         AND system_count>=5000 AND link_count>=8000) AS ready`);
-    // Avoid 1,200 ESI route lookups before the SDE graph has been downloaded.
-    // Larger searches become available automatically once local routing is ready.
-    const requested=graphReady.rows[0]?.ready
-      ?Math.min(1200,Math.max(300,p.limit*25))
-      :Math.min(100,Math.max(50,p.limit*5));
-    // Source asks and destination bids must be in *public station* order books.
-    // Summary prices give an optimistic upper bound, not an executable quote.
+    const highsecDistances=graphReady.rows[0]?.ready
+      ?await localHighSecDistances(p.originSystemId):null;
+    const requested=highsecDistances===null
+      ?100
+      :p.depth==='deep'?12000:p.depth==='wide'?5000:1200;
+    const perSource=p.depth==='deep'?128:p.depth==='wide'?64:24;
+    const distanceIds=[...(highsecDistances?.keys()??[])];
+    const distanceJumps=distanceIds.map(id=>highsecDistances!.get(id)!);
+    // Local SDE graph eliminates unreachable pickup stations before loading
+    // order depth. Proximity ranking preserves candidates closer to the pilot.
     const shortlist=await query<Candidate>(`
-      WITH sources AS (
-        SELECT s.region_id,s.location_id,s.system_id,s.type_id,s.best_ask,s.ask_volume
+      WITH pickup_distances AS (
+        SELECT * FROM unnest($7::integer[],$8::integer[]) AS p(system_id,jumps)
+      ), sources AS (
+        SELECT s.region_id,s.location_id,s.system_id,s.type_id,s.best_ask,s.ask_volume,
+          pd.jumps AS pickup_jumps
         FROM market_order_summary s
         JOIN market_region_sync r ON r.region_id=s.region_id
           AND r.last_success_at>now()-interval '180 minutes'
+        LEFT JOIN pickup_distances pd ON pd.system_id=s.system_id
         WHERE s.type_id=$1 AND s.best_ask>0 AND s.best_ask<=$2 AND s.ask_volume>0
           AND s.location_id BETWEEN 60000000 AND 999999999
+          AND ($9::boolean=false OR pd.system_id IS NOT NULL)
       ), possible AS (
         SELECT a.region_id AS "sourceRegionId",a.location_id::text AS "sourceStationId",
-          a.system_id AS "sourceSystemId",
+          a.system_id AS "sourceSystemId",a.pickup_jumps AS "pickupJumps",
           b.region_id AS "targetRegionId",b.location_id::text AS "targetStationId",
           b.system_id AS "targetSystemId",b.potential::float8 AS potential
         FROM sources a
@@ -104,11 +115,19 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
           WHERE t.type_id=a.type_id AND t.best_bid>a.best_ask/(1-$4::numeric)
             AND t.bid_volume>0 AND t.location_id<>a.location_id
             AND t.location_id BETWEEN 60000000 AND 999999999
-          ORDER BY potential DESC LIMIT 24
+          ORDER BY potential DESC LIMIT $10
         ) b
       )
-      SELECT * FROM possible WHERE potential>0 ORDER BY potential DESC LIMIT $6
-    `,[p.typeId,p.capital,p.capacity,p.salesTax,unitVolume,requested+1]);
+      SELECT "sourceRegionId","sourceStationId","sourceSystemId",
+        "targetRegionId","targetStationId","targetSystemId",potential
+      FROM possible WHERE potential>0
+      ORDER BY
+        CASE WHEN $11::text IN ('jumps','perJump')
+          THEN potential/(1+COALESCE("pickupJumps",0)) END DESC NULLS LAST,
+        potential DESC
+      LIMIT $6
+    `,[p.typeId,p.capital,p.capacity,p.salesTax,unitVolume,requested+1,
+       distanceIds,distanceJumps,highsecDistances!==null,perSource,p.ranking]);
 
     const candidates=shortlist.rows.slice(0,requested);
     const origins=new Map<number,Promise<Route>>();
@@ -185,7 +204,11 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
     }
 
     // Ranking incorporates the whole trip, not only the price difference.
-    found.sort((a,b)=>b.netProfit-a.netProfit||a.totalJumps-b.totalJumps);
+    found.sort((a,b)=>
+      p.ranking==='jumps'?a.totalJumps-b.totalJumps||b.netProfit-a.netProfit:
+      p.ranking==='perJump'?b.profitPerJump-a.profitPerJump||b.netProfit-a.netProfit:
+      p.ranking==='security'?b.minimumSecurity-a.minimumSecurity||a.totalJumps-b.totalJumps:
+      b.netProfit-a.netProfit||a.totalJumps-b.totalJumps);
     const best=found.slice(0,p.limit);
     const names=await deps.marketNames([
       ...best.map(x=>x.sourceLocation),...best.map(x=>x.targetLocation)
@@ -207,10 +230,11 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       origin:{systemId:p.originSystemId,name:names.get(p.originSystemId)??'Sistema '+p.originSystemId},
       opportunities,evaluated,totalCandidates:candidates.length,
       totalProfitable:found.length,truncated:shortlist.rows.length>requested,
+      coverage:{mode:p.depth,rank:p.ranking,limit:requested,perSource,localRouting:highsecDistances!==null,reachablePickupSystems:highsecDistances?.size??null},
       excluded:{depth:rejectedDepth,security:rejectedSecurity},
       snapshotAt:new Date().toISOString(),
       warnings:[
-        ...(!graphReady.rows[0]?.ready?['El mapa local SDE todavía no está disponible: se ha reducido la búsqueda para no sobrecargar ESI con consultas de ruta.']:[]),
+        ...(!highsecDistances?['El mapa local SDE aún no está disponible: búsqueda limitada a 100 parejas para proteger ESI.']:[]),
         'Órdenes públicas de estaciones únicamente; estructuras privadas y rangos de compra regionales no están incluidos.',
         'La ruta high-sec cubre tanto la recogida como la entrega; high-sec no significa riesgo cero.',
         'Precio y disponibilidad pueden variar. No se incluye el coste real de combustible, tiempo ni riesgo salvo el coste por salto configurado.',
