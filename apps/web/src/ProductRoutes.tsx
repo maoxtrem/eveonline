@@ -16,7 +16,7 @@ type Opportunity={
 };
 type Answer={item:{name:string;volume:number};origin:{name:string};
  opportunities:Opportunity[];evaluated:number;totalCandidates:number;totalProfitable:number;
- truncated:boolean;cacheHit:boolean;warnings:string[]};
+ truncated:boolean;cacheHit:boolean;warnings:string[];coverage?:{mode:string;rank:string;limit:number;perSource:number;localRouting:boolean;reachablePickupSystems:number|null}};
 const money=(n:number)=>new Intl.NumberFormat('es-CO',{maximumFractionDigits:0}).format(n);
 const vol=(n:number)=>new Intl.NumberFormat('es-CO',{maximumFractionDigits:4}).format(n);
 async function json<T>(url:string,signal?:AbortSignal):Promise<T>{
@@ -74,6 +74,7 @@ export default function ProductRoutes(){
  const [accounting,setAccounting]=useState('0');
  const [costPerJump,setCostPerJump]=useState('0');
  const [sort,setSort]=useState('profit');
+ const [depth,setDepth]=useState<'quick'|'wide'|'deep'>('wide');
  const [answer,setAnswer]=useState<Answer|null>(null);
  const [pending,setPending]=useState(false);
  const [error,setError]=useState('');
@@ -111,7 +112,7 @@ export default function ProductRoutes(){
    const args=new URLSearchParams({
     typeId:String(selected.typeId),originSystemId:String(location.systemId),
     capital,capacity,salesTax:String(.075*(1-.11*Number(accounting))),
-    transportPerJump:costPerJump,limit:'50'
+    transportPerJump:costPerJump,limit:'50',depth,ranking:sort
    });
    setAnswer(await json<Answer>(`${API}/api/product-routes/search?${args}`));
   }catch(e){setError(e instanceof Error?e.message:String(e))}
@@ -158,14 +159,16 @@ export default function ProductRoutes(){
      <label>BODEGA (m³)<input type="number" min="0.001" step="any" value={capacity} onChange={e=>setCapacity(e.target.value)}/></label>
      <label>ACCOUNTING<select value={accounting} onChange={e=>setAccounting(e.target.value)}>{[0,1,2,3,4,5].map(x=><option key={x} value={x}>Nivel {x} · {(7.5*(1-.11*x)).toFixed(3)} %</option>)}</select></label>
      <label>COSTE POR SALTO (ISK)<input type="number" min="0" value={costPerJump} onChange={e=>setCostPerJump(e.target.value)}/></label>
+     <label>ALCANCE DE BÚSQUEDA<select value={depth} onChange={e=>{setDepth(e.target.value as 'quick'|'wide'|'deep');setAnswer(null)}}><option value="quick">Rápida · hasta 1.200 parejas</option><option value="wide">Amplia · hasta 5.000 parejas</option><option value="deep">Profunda · hasta 12.000 parejas</option></select></label>
     </div>
     <div className="pr-actions"><div><ShieldCheck size={16}/> Solo rutas high-sec · Recogida + entrega</div><button type="button" disabled={!selected||!location||pending} onClick={()=>void search()}>{pending?<LoaderCircle size={16} className="spin"/>:<Route size={16}/>} Buscar rutas rentables</button></div>
     {error&&<p className="pr-alert">{error}</p>}
     {pending&&<div className="pr-empty">Calculando compras, ventas y saltos con órdenes reales…</div>}
     {!pending&&answer&&<>
      <div className="pr-summary"><strong>{answer.opportunities.length} rutas mostradas</strong><span>{answer.evaluated} parejas evaluadas · {answer.totalProfitable} rentables y seguras</span><span>{answer.cacheHit?'Caché de mercado':'Cálculo nuevo'}</span></div>
-     {answer.truncated&&<p className="pr-alert">Se alcanzó el límite de preselección: pueden existir otras rutas rentables fuera de estos resultados.</p>}
-     <div className="pr-sort"><label>Ordenar por <select value={sort} onChange={e=>setSort(e.target.value)}><option value="profit">Mayor ganancia neta</option><option value="jumps">Menos saltos en total</option><option value="perJump">Mayor ISK por salto</option><option value="security">Mayor seguridad mínima</option></select></label></div>
+     {answer.truncated&&<p className="pr-alert">La búsqueda {depth==='deep'?'profunda':depth==='wide'?'amplia':'rápida'} llegó a su límite de {money(answer.coverage?.limit??answer.totalCandidates)} parejas. Se muestran las mejores oportunidades evaluadas según el orden elegido; puedes aumentar el alcance para explorar más estaciones. No se garantiza cobertura exhaustiva.</p>}
+     {answer.coverage&&<p className="pr-coverage">Preselección: hasta {answer.coverage.perSource} compradores por estación vendedora · {answer.coverage.localRouting?'Rutas calculadas localmente desde el mapa SDE':'Respaldo ESI (alcance reducido)'} · {answer.coverage.reachablePickupSystems??'—'} sistemas high-sec alcanzables.</p>}
+     <div className="pr-sort"><label>Priorizar en la búsqueda <select value={sort} onChange={e=>setSort(e.target.value);setAnswer(null)}><option value="profit">Mayor ganancia neta</option><option value="jumps">Menos saltos en total</option><option value="perJump">Mayor ISK por salto</option><option value="security">Mayor seguridad mínima</option></select></label></div>
      {!sorted.length&&<div className="pr-empty">No se encontraron operaciones rentables con esas condiciones y rutas high-sec. Comprueba que el producto tenga órdenes y que la capacidad permita transportarlo.</div>}
      {sorted.map((o,i)=><article key={o.sourceLocation+'-'+o.targetLocation} className="pr-result">
       <div className="pr-result-top"><strong>Ruta {i+1}</strong><b>+{money(o.netProfit)} ISK</b><span>{o.totalJumps} saltos · {money(o.profitPerJump)} ISK/salto</span></div>
