@@ -129,6 +129,37 @@ export async function ensureSchema(){
       page_count INTEGER NOT NULL DEFAULT 0, pages_done INTEGER NOT NULL DEFAULT 0,
       last_error TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    -- Targeted refreshes are queued by the API and handled by the single
+    -- worker process. Partial refreshes must not masquerade as full-region sync.
+    CREATE TABLE IF NOT EXISTS market_product_refresh_jobs (
+      id UUID PRIMARY KEY,
+      type_id INTEGER NOT NULL REFERENCES item_types(type_id),
+      source_region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      target_region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      status TEXT NOT NULL DEFAULT 'queued'
+        CHECK(status IN ('queued','running','completed','failed')),
+      requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      started_at TIMESTAMPTZ,
+      completed_at TIMESTAMPTZ,
+      source_orders INTEGER,
+      target_orders INTEGER,
+      error TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS market_product_refresh_active
+      ON market_product_refresh_jobs(type_id,source_region_id,target_region_id)
+      WHERE status IN ('queued','running');
+    CREATE INDEX IF NOT EXISTS market_product_refresh_pending
+      ON market_product_refresh_jobs(status,requested_at);
+    CREATE TABLE IF NOT EXISTS market_product_sync (
+      region_id INTEGER NOT NULL REFERENCES market_regions(region_id),
+      type_id INTEGER NOT NULL REFERENCES item_types(type_id),
+      refreshed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      orders_count INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(region_id,type_id)
+    );
+    CREATE INDEX IF NOT EXISTS market_product_sync_latest
+      ON market_product_sync(type_id,refreshed_at DESC);
+
     CREATE TABLE IF NOT EXISTS market_order_stage (
       run_id UUID NOT NULL, region_id INTEGER NOT NULL,
       order_id BIGINT NOT NULL, type_id INTEGER NOT NULL,
