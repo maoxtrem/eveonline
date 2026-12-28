@@ -147,34 +147,36 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
     let evaluated=0,rejectedDepth=0,rejectedSecurity=0;
     const fields=`o.order_id,o.location_id,o.is_buy_order,o.price::float8 AS price,
       o.volume_remain::float8 AS volume_remain,o.min_volume`;
-    for(let start=0;start<candidates.length;start+=80){
-      const batch=candidates.slice(start,start+80);
-      const sources=[...new Set(batch.map(c=>c.sourceStationId))];
-      const wanted=batch.map(c=>({region_id:c.targetRegionId,location_id:c.targetStationId}));
+    const askByStation=new Map<string,any[]>(),bidByStation=new Map<string,any[]>();
+    let bookQueries=0;
+    // Orders for the same station appear in many pairs. Read each station
+    // book once per scan rather than once per batch of candidates.
+    for(let start=0;start<candidates.length;start+=120){
+      const batch=candidates.slice(start,start+120);
+      const sources=[...new Set(batch.map(c=>c.sourceStationId))]
+        .filter(id=>!askByStation.has(id));
+      const wanted=[...new Map(batch.map(c=>[
+        c.targetRegionId+':'+c.targetStationId,
+        {region_id:c.targetRegionId,location_id:c.targetStationId}
+      ])).values()].filter(x=>!bidByStation.has(String(x.location_id)));
+      for(const sourceId of sources)askByStation.set(sourceId,[]);
+      for(const target of wanted)bidByStation.set(String(target.location_id),[]);
       const [askResult,bidResult]=await Promise.all([
-        query<any>(`SELECT ${fields} FROM market_orders o
+        sources.length?query<any>(`SELECT ${fields} FROM market_orders o
           WHERE o.type_id=$1 AND o.is_buy_order=false AND o.location_id=ANY($2::bigint[])
           AND (o.duration IS NULL OR o.issued+o.duration*interval '1 day'>now())`,
-          [p.typeId,sources]),
-        query<any>(`SELECT ${fields} FROM market_orders o
+          [p.typeId,sources]):Promise.resolve({rows:[]}),
+        wanted.length?query<any>(`SELECT ${fields} FROM market_orders o
           JOIN (SELECT DISTINCT region_id,location_id FROM jsonb_to_recordset($2::jsonb)
              AS v(region_id integer,location_id bigint)) v
              ON v.region_id=o.region_id AND v.location_id=o.location_id
           WHERE o.type_id=$1 AND o.is_buy_order=true
           AND (o.duration IS NULL OR o.issued+o.duration*interval '1 day'>now())`,
-          [p.typeId,JSON.stringify(wanted)])
+          [p.typeId,JSON.stringify(wanted)]):Promise.resolve({rows:[]})
       ]);
-      const askByStation=new Map<string,any[]>(),bidByStation=new Map<string,any[]>();
-      for(const order of askResult.rows){
-        const key=String(order.location_id);
-        if(!askByStation.has(key))askByStation.set(key,[]);
-        askByStation.get(key)!.push(order);
-      }
-      for(const order of bidResult.rows){
-        const key=String(order.location_id);
-        if(!bidByStation.has(key))bidByStation.set(key,[]);
-        bidByStation.get(key)!.push(order);
-      }
+      bookQueries+=(sources.length?1:0)+(wanted.length?1:0);
+      for(const order of askResult.rows)askByStation.get(String(order.location_id))?.push(order);
+      for(const order of bidResult.rows)bidByStation.get(String(order.location_id))?.push(order);
       for(const c of batch){
         evaluated++;
         const source=Number(c.sourceStationId),target=Number(c.targetStationId);
@@ -232,6 +234,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       totalProfitable:found.length,truncated:shortlist.rows.length>requested,
       coverage:{mode:p.depth,rank:p.ranking,limit:requested,perSource,localRouting:highsecDistances!==null,reachablePickupSystems:highsecDistances?.size??null},
       excluded:{depth:rejectedDepth,security:rejectedSecurity},
+      performance:{bookQueries,uniqueSourceBooks:askByStation.size,uniqueDestinationBooks:bidByStation.size},
       snapshotAt:new Date().toISOString(),
       warnings:[
         ...(!highsecDistances?['El mapa local SDE aún no está disponible: búsqueda limitada a 100 parejas para proteger ESI.']:[]),
