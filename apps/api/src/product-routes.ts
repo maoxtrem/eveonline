@@ -123,7 +123,8 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
         "targetRegionId","targetStationId","targetSystemId",potential
       FROM possible WHERE potential>0
       ORDER BY
-        CASE WHEN $11::text IN ('jumps','perJump')
+        CASE WHEN $11::text='jumps' THEN "pickupJumps" END ASC NULLS LAST,
+        CASE WHEN $11::text='perJump'
           THEN potential/(1+COALESCE("pickupJumps",0)) END DESC NULLS LAST,
         potential DESC
       LIMIT $6
