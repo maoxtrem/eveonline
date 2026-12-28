@@ -4,7 +4,7 @@ import {query} from './db.js';
 
 type Route={jumps:number;highSec:boolean;minimumSecurity:number};
 type Opportunity={typeId:number;name:string;sourceLocation:number;targetLocation:number;
-  targetRegionId:number;quantity:number;investment:number;netProfit:number;fees:number;
+  quantity:number;investment:number;netProfit:number;fees:number;
   margin:number;jumps:number;sourceStation:string;targetStation:string;targetSystem:string;};
 type Alternate={stationId:string;station:string;system:string;quantity:number;demand:number;
   jumps:number;revenueAfterTax:number;estimatedProfit:number;minimumSecurity:number};
@@ -15,7 +15,7 @@ const finite=z.number().finite();
 const opportunitySchema=z.object({
   typeId:z.number().int().positive(),name:z.string().min(1).max(200),
   sourceLocation:z.number().int().positive(),targetLocation:z.number().int().positive(),
-  targetRegionId:z.number().int().positive(),quantity:z.number().int().positive(),
+  quantity:z.number().int().positive(),
   investment:finite.nonnegative(),netProfit:finite,fees:finite.nonnegative(),
   margin:finite,jumps:z.number().int().nonnegative(),
   sourceStation:z.string().max(240),targetStation:z.string().max(240),
