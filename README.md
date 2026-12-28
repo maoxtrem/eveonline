@@ -377,10 +377,10 @@ la recomendación matemática permanece operativa sin ralentizar la búsqueda
 normal. El análisis solo se ejecuta al pulsar el botón; no se realiza durante
 los escaneos de mercado.
 
-### GPU NVIDIA + Ollama 7B con Docker Compose
+### GPU NVIDIA + Ollama 9B con Docker Compose
 
 El servicio `ollama` usa `gpus: all` y red privada de Compose (sin exponer
-el puerto 11434 al host). El modelo predeterminado es `qwen2.5:7b`,
+el puerto 11434 al host). El modelo predeterminado es `qwen3.5:9b`,
 configurable mediante `OLLAMA_MODEL`. Como ya está instalado en Arch Linux,
 **no se descarga nuevamente**: el contenedor monta el directorio de modelos
 existente del host con `OLLAMA_MODELS_PATH`.
@@ -392,7 +392,7 @@ override del servicio; si difiere, agrégala al archivo `.env`:
 
 ```dotenv
 OLLAMA_MODELS_PATH=/ruta/real/de/tus/modelos
-OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_MODEL=qwen3.5:9b
 ```
 
 En Arch Linux necesitas **NVIDIA Container Toolkit** configurado para Docker;
@@ -411,7 +411,7 @@ que `OLLAMA_MODELS_PATH` apunta al directorio correcto (no al padre ni a
 un directorio recién creado). Para confirmar la GPU, utiliza
 `docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi`
 o consulta `docker compose logs ollama`.
-La RTX 3060 de 12 GB es apropiada para un modelo 7B cuantizado de ~4,7 GB
+La RTX 3060 de 12 GB es apropiada para un modelo 9B cuantizado de ~4,7 GB
 con contexto moderado; el consumo final depende del contexto y de otros
 procesos que utilicen VRAM. La IA se ejecuta únicamente al pulsar
 **Analizar con IA**. No requiere clave API externa.
