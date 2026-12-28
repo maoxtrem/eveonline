@@ -130,7 +130,7 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       transportPerJump:z.coerce.number().min(0).finite().default(0),
       limit:z.coerce.number().int().min(1).max(100).default(30),
       depth:z.enum(['quick','wide','deep']).default('wide'),
-      ranking:z.enum(['profit','jumps','perJump','security','roi','investment']).default('profit'),
+      ranking:z.enum(['profit','jumps','perJump','security']).default('profit'),
       shipOnly:z.enum(['1']).optional()
     }).parse(req.query);
 
@@ -211,16 +211,13 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
         SELECT a.region_id AS "sourceRegionId",a.location_id::text AS "sourceStationId",
           a.system_id AS "sourceSystemId",a.pickup_jumps AS "pickupJumps",
           b.region_id AS "targetRegionId",b.location_id::text AS "targetStationId",
-          b.system_id AS "targetSystemId",b.potential::float8 AS potential,
-          b.estimated_investment::float8 AS "estimatedInvestment"
+          b.system_id AS "targetSystemId",b.potential::float8 AS potential
         FROM sources a
         CROSS JOIN LATERAL (
           SELECT t.region_id,t.location_id,t.system_id,
             (LEAST(a.ask_volume,t.bid_volume,FLOOR($2::numeric/a.best_ask),
             FLOOR($3::numeric/$5::numeric))*
-            (t.best_bid*(1-$4::numeric)-a.best_ask)) AS potential,
-            (LEAST(a.ask_volume,t.bid_volume,FLOOR($2::numeric/a.best_ask),
-            FLOOR($3::numeric/$5::numeric))*a.best_ask) AS estimated_investment
+            (t.best_bid*(1-$4::numeric)-a.best_ask)) AS potential
           FROM market_order_summary t JOIN market_region_sync r
             ON r.region_id=t.region_id AND (r.last_success_at>now()-interval '180 minutes'
           OR EXISTS(SELECT 1 FROM market_product_sync ps
@@ -234,13 +231,10 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
         ) b
       )
       SELECT "sourceRegionId","sourceStationId","sourceSystemId",
-        "targetRegionId","targetStationId","targetSystemId",potential,"estimatedInvestment"
+        "targetRegionId","targetStationId","targetSystemId",potential
       FROM possible WHERE potential>0
       ORDER BY
-        CASE WHEN $11::text='investment' THEN "estimatedInvestment" END ASC NULLS LAST,
         CASE WHEN $11::text='jumps' THEN "pickupJumps" END ASC NULLS LAST,
-        CASE WHEN $11::text='roi'
-          THEN potential/NULLIF("estimatedInvestment",0) END DESC NULLS LAST,
         CASE WHEN $11::text='perJump'
           THEN potential/(1+COALESCE("pickupJumps",0)) END DESC NULLS LAST,
         potential DESC
@@ -330,8 +324,6 @@ export function registerProductRoutes(app:FastifyInstance,deps:Dependencies){
       p.ranking==='jumps'?a.totalJumps-b.totalJumps||b.netProfit-a.netProfit:
       p.ranking==='perJump'?b.profitPerJump-a.profitPerJump||b.netProfit-a.netProfit:
       p.ranking==='security'?b.minimumSecurity-a.minimumSecurity||a.totalJumps-b.totalJumps:
-      p.ranking==='investment'?a.investment-b.investment||b.netProfit-a.netProfit:
-      p.ranking==='roi'?b.margin-a.margin||b.netProfit-a.netProfit:
       b.netProfit-a.netProfit||a.totalJumps-b.totalJumps);
     const best=found.slice(0,p.limit);
     const names=await deps.marketNames([
