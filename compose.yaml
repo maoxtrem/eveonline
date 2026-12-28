@@ -31,22 +31,10 @@ services:
       OLLAMA_KEEP_ALIVE: "5m"
       OLLAMA_NUM_PARALLEL: "1"
     volumes:
-      - ollama_models:/root/.ollama
+      # Existing host Ollama model store (blobs/ and manifests/).
+      # Override OLLAMA_MODELS_PATH in .env if your models live elsewhere.
+      - ${OLLAMA_MODELS_PATH:-/home/maoxtrem/ai/ollama}:/root/.ollama/models
     # Intentionally no host port: only EVEMI API reaches Ollama on the Compose network.
-
-  ollama-init:
-    image: ollama/ollama:latest
-    restart: "no"
-    depends_on:
-      - ollama
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - 'until ollama list >/dev/null 2>&1; do sleep 3; done; ollama pull "$OLLAMA_MODEL"'
-    volumes:
-      - ollama_models:/root/.ollama
 
   api:
     image: node:24-alpine
@@ -117,4 +105,3 @@ volumes:
   api_node_modules:
   web_node_modules:
   worker_node_modules:
-  ollama_models:
