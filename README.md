@@ -327,3 +327,35 @@ Rutas HTTP: `POST /api/product-routes/refresh` para poner en cola,
 `GET /api/product-routes/refresh/:id` para consultar su estado.
 Estas rutas son locales y **no incluyen autenticación**, como el resto de la
 API actual: no expongas el puerto 3001 a Internet sin un sistema de acceso.
+
+
+## Transporte de naves (Alpha / carguero de comercio)
+
+El aside dispone de **Transporte de naves**, un modo de `ProductRoutes` que
+reutiliza el explorador por categorías, los mismos cálculos `tradeDepth`,
+el mapa high-sec local, la caché Redis y los libros de órdenes PostgreSQL.
+No inicia un segundo worker, no sincroniza nuevas regiones y no consulta
+ESI al pulsar Buscar.
+
+El modo de naves limita el catálogo a la rama **Ships / Naves** del árbol
+de grupos del mercado y valida en el backend que el producto realmente es
+una nave. El cálculo usa `volume_m3` del catálogo SDE que da preferencia
+a `packagedVolume`, **no el volumen ensamblado**. Para evitar falsos
+positivos, `packaged_volume_verified` registra si el SDE proporcionó un
+volumen empaquetado válido; el módulo bloquea operaciones si esa
+información todavía no fue importada. El worker actualizará ese atributo
+al sincronizar el catálogo tras reconstruir los contenedores.
+
+Para cada ruta se muestran estaciones donde comprar y vender, tramos
+high-sec de recogida y entrega, naves que caben según tu bodega real,
+capital, beneficio neto estimado, ISK por m³ y cantidad. Se puede solicitar
+la actualización puntual con **Ruta terminada** usando el mismo worker
+existente. Solo se calculan oportunidades de **naves empaquetadas**,
+no transporte de naves ensambladas mediante bahías especiales.
+
+El usuario debe introducir la capacidad de su propia nave y confirmar
+que puede volar el carguero según las habilidades de Alpha/Omega.
+No se promete compatibilidad Alpha de las naves que se compran o transportan;
+vender una nave no exige poder pilotarla. Las restricciones de carga,
+precio, impuestos, alcance de órdenes y datos regionales siguen las mismas
+limitaciones del módulo de rutas individuales.
