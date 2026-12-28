@@ -209,7 +209,7 @@ export default function ProductRoutes({shipOnly=false}:{shipOnly?:boolean}={}){
      {!sorted.length&&<div className="pr-empty">No se encontraron operaciones rentables con esas condiciones y rutas high-sec. Comprueba que el producto tenga órdenes y que la capacidad permita transportarlo.</div>}
      {sorted.map((o,i)=><article key={o.sourceLocation+'-'+o.targetLocation} className="pr-result">
       <div className="pr-result-top"><strong>Ruta {i+1}</strong><b>+{money(o.netProfit)} ISK</b><span>{o.totalJumps} saltos · {money(o.profitPerJump)} ISK/salto</span></div>
-      {shipOnly&&<p className="pr-ship-result">{money(o.quantity)} nave(s) empaquetada(s) · {vol(o.volumeM3)} m³ · {money(o.netProfit/Math.max(1,o.volumeM3))} ISK/m³ · comprobar volumen y precio antes de viajar.</p>
+      {shipOnly&&<p className="pr-ship-result">{money(o.quantity)} nave(s) empaquetada(s) · {vol(o.volumeM3)} m³ · {money(o.netProfit/Math.max(1,o.volumeM3))} ISK/m³ · comprobar volumen y precio antes de viajar.</p>}
       <div className="pr-complete-action">
        <button type="button" disabled={Boolean(refreshJob&&['queued','running'].includes(refreshJob.status))}
         onClick={()=>void completeRoute(o)}>
